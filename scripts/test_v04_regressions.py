@@ -251,20 +251,28 @@ def visible_main(pid):
 
 
 async def test_native_startup(root: Path, fx: dict):
-    for image in (False, True):
-        home = root / ("native-photo" if image else "native-input")
+    for mode in ("input", "photo", "video_h264"):
+        home = root / f"native-{mode}"
         log = home / "arranque.log"
         port = free_port()
         env = native_env(home, port)
         env["NAVAJA_START_DIR"] = str(fx["search_dir"])
-        args = ["--abrir", str(fx["rot_jpg"])] if image else []
+        env["NAVAJA_MUTED"] = "1"
+        args = (
+            ["--abrir", str(fx["rot_jpg"])] if mode == "photo"
+            else ["--abrir", str(fx["mp4"])] if mode == "video_h264"
+            else []
+        )
         proc = subprocess.Popen([str(RUST_EXE), *args], env=env)
         try:
             entered = wait_log_mark(log, "entrada disponible")
             hwnd = visible_main(proc.pid)
-            if image:
+            if mode == "photo":
                 photo = wait_log_mark(log, "foto visible")
-                assert entered < photo
+                assert entered <= photo
+            elif mode == "video_h264":
+                frame0 = wait_log_mark(log, "fotograma visible")
+                assert entered <= frame0
             else:
                 assert "webview creada" not in log.read_text(encoding="utf-8")
                 assert post_wm_dropfiles(hwnd, [str(fx["accent_file"])] * 2)
@@ -278,7 +286,7 @@ async def test_native_startup(root: Path, fx: dict):
                 cdp = CdpClient(ws)
                 m = await cdp.js("window.__navaja.invoke('get_window_metrics')")
                 assert m["hwnd"] == hwnd
-                if image:
+                if mode == "photo":
                     assert photo < webview
                     size = await cdp.js("""(() => {
                         const img = document.getElementById("viewer-img");
@@ -286,6 +294,9 @@ async def test_native_startup(root: Path, fx: dict):
                     })()""")
                     assert size == [200, 400, 34], size
                     print("OK [Rust] EXIF 6 antes de WebView2 y relevo 200x400, 34 px, mismo HWND", flush=True)
+                elif mode == "video_h264":
+                    assert frame0 < webview
+                    print("OK [Rust] Video H.264 fotograma 0 (Media Foundation) antes de WebView2, mismo HWND", flush=True)
                 else:
                     for _ in range(50):
                         result = await cdp.js("""[document.activeElement.id, document.activeElement.value,

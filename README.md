@@ -4,6 +4,20 @@ Reescritura nativa en **Rust** (`x86_64-pc-windows-msvc`) de **Navaja**: explora
 
 Consulta [ARCHITECTURE.md](ARCHITECTURE.md) para el diseño completo y [`skills/navaja/SKILL.md`](skills/navaja/SKILL.md) para la skill lista para agentes.
 
+## Novedades en v0.6 (Media Foundation nativo, `DWMWA_CLOAK`, relevo sin parpadeo y endurecimiento Win32/COM)
+
+- **Arranque en frío por debajo de 300 ms (`DWMWA_CLOAK` + pintado síncrono + mutex con nombre):**
+  - El panel Win32 (`startup.rs`) aplica `DWMWA_CLOAK` antes del primer `ShowWindow`/`RedrawWindow` y pinta la foto EXIF o el fotograma 0 de vídeo directamente en el **primer fotograma desvelado** si ya terminó de decodificarse durante `WindowBuilder`, evitando la cola `PostMessageW` durante `add_child`.
+  - Mutex con nombre (`Local\NavajaRustResident-<puerto>`) y token aleatorio por usuario en `instance.rs`: elimina la espera de 15–30 ms de `TcpStream::connect_timeout` cuando no hay instancia residente y autentica la entrega IPC; `args_os()` evita pánicos con argumentos UTF-16 no válidos.
+  - Entrada disponible en frío: **284,9 ms** (pico **310,6 ms**; desde lanzador `ShellExecuteExW`: **330,3 ms**, pico **341,5 ms**, **3,0×** frente a 996 ms en Python).
+  - JPEG 1200×800 visible en frío: **319,8 ms** (mín. **300,9** / pico **347,0 ms**, **3,1×** frente a 980 ms en Python).
+- **Vídeo nativo en frío vía Windows Media Foundation (`IMFSourceReader` + `MF_LOW_LATENCY`, cero DLL externas):**
+  - Decodifica el fotograma 0 de H.264 en proceso sin lanzar `ffmpeg.exe`, releyendo `GetCurrentMediaType` ante `CURRENTMEDIATYPECHANGED` (evita imagen torcida en anchos no múltiplos de 16 como 854×480), rotando según `MF_MT_VIDEO_ROTATION` (vídeos de móvil 90°/180°/270°) y cayendo automáticamente a `ffmpeg` BMP para HEVC/MKV/WebM.
+  - En `app.js`, el panel nativo espera a `requestVideoFrameCallback` (con tope de 2,5 s) antes de `finish_startup`, eliminando el hueco negro entre el fotograma 0 y `<video>`.
+  - **H.264 720p en frío:** **330,7 ms** (mín. **321,6** / pico **370,5 ms** — **6,5×** más rápido que v0.5 y **8,3×** frente a 2.750 ms en Python).
+  - **HEVC `.mov` en frío:** **464,3 ms** (mín. **389,8** / pico **468,4 ms**).
+- **Seguridad OneDrive en rutas largas (`crates/navaja-fs/src/lib.rs`):** `is_cloud_only_win` normaliza rutas con prefijo `\\?\` / `\\?\UNC\` y falla cerrado ante errores inesperados de atributos.
+
 ## Novedades en v0.5 (arranque nativo Win32 < 400 ms + Inicio rápido)
 
 - **Panel nativo Win32 sobre el mismo `HWND` (`crates/navaja-desktop/src/startup.rs`):** crea la ventana principal al instante con `tauri::window::WindowBuilder`, pinta la barra fija de **34 px lógicos**, acepta `WM_DROPFILES` + escritura/búsqueda temprana (`Ctrl+Mayús+F` conservando texto y posición del cursor) o pinta la foto decodificada con **EXIF** (`StretchDIBits`, nunca si `is_cloud_only`) **antes de que termine `CoreWebView2`**, y al montar WebView2 realiza el relevo en el **mismo `HWND`** sin parpadeo ni pérdida de entrada.
@@ -42,7 +56,7 @@ cargo test --workspace --lib --bins --tests
 cargo build --release --workspace
 ```
 
-**40/40 pruebas en verde** (0 fallos), `--smoke` de escritorio en verde (`"ok": true`, v0.5.0) y **suite de regresiones gráficas v0.5 en verde** (`scripts/test_v04_regressions.py`, incluyendo arranque nativo previo a WebView2, EXIF 6 antes de WebView2 e Inicio rápido).
+**40/40 pruebas en verde** (0 fallos), `--smoke` de escritorio en verde (`"ok": true`, v0.6.0) y **suite de regresiones gráficas v0.6 en verde** (`scripts/test_v04_regressions.py`, incluyendo arranque nativo previo a WebView2 con Media Foundation H.264, EXIF 6, vídeo 854×480 / rotación 270° e Inicio rápido autenticado).
 
 ## Uso de la CLI (`navaja.exe`)
 
@@ -80,21 +94,21 @@ Presets incluidos en `navaja encoger` (MB decimales, `1 MB = 1 000 000 B`):
 .\target\release\navaja-desktop.exe --smoke | Out-String
 ```
 
-## Benchmarks medidos v0.5 (Windows 11, CPU en reposo, perfiles independientes, alternancia A/B y B/A)
+## Benchmarks medidos v0.6 (Windows 11, CPU en reposo, perfiles independientes, alternancia A/B y B/A)
 
 Separando los **4 hitos gráficos reales** (mediana y pico máximo) del arranque CLI:
 
-| Escenario (perfil reutilizado, A/B y B/A) | Navaja-Rust v0.5 (Win32+WV2) | Navaja-Blood v0.5 (D3D12) | Navaja Python (ref.) |
+| Escenario (perfil reutilizado, A/B y B/A) | Navaja-Rust v0.6 (Win32+MF+WV2) | Navaja-Blood v0.6 (D3D12+MF) | Navaja Python (ref.) |
 |---|---:|---:|---:|
-| Proceso creado (`proceso`) | **21,8 ms** (pico 29,7) | **25,6 ms** (pico 28,0) | — |
-| Ventana principal · entrada disponible | **348,7 ms** (pico 426,4) | 625,3 ms (pico 658,0) | 996 ms (lanzador, 862–1.112) |
-| Ventana principal · desde lanzador (`ShellExecuteExW`) | **397,4 ms** (pico 445,4) | 661,4 ms (pico 773,4) | 996 ms (862–1.112) |
-| Ventana principal · todo montado | 1.805,9 ms (pico 2.295,6) | **672,4 ms** (pico 694,6) | 2.640 ms |
-| JPEG 1200×800 · foto visible en frío | **543,3 ms** (pico 597,6) | 653,0 ms (pico 710,4; todo 665,0) | 980 ms (visor 2.440 ms) |
-| JPEG 1200×800 · Inicio rápido (`--precargar`, mismo `HWND`) | 112,5 ms (pico 170,2; ventana 66,2) | **91,8 ms** (pico 116,3; entrega 42,3) | 42,5 ms (ventana 198–252 ms) |
-| Vídeo H.264 720p · primer fotograma real en frío | 2.138,6 ms (pico 2.158,6) | **954,5 ms** (pico 962,2) | 2.750 ms (pico 25 s) |
-| Vídeo HEVC `.mov` · primer fotograma real en frío | 2.206,1 ms (pico 2.252,9, `/tx/`) | **901,4 ms** (pico 915,4) | 2.500–2.900 ms |
-| Agente `mapa` 10.000 archivos (`--json`, 20×500) | 46,8 ms (pico 50,6) | **40,3 ms** (pico 45,3) | 284,7 ms |
+| Proceso creado (`proceso`) | **21,1 ms** (pico 25,4) | **22,6 ms** (pico 27,5) | — |
+| Ventana principal · entrada disponible | **284,9 ms** (pico 310,6) | 570,0 ms (pico 580,5) | 996 ms (lanzador, 862–1.112) |
+| Ventana principal · desde lanzador (`ShellExecuteExW`) | **330,3 ms** (pico 341,5) | 599,2 ms (pico 620,5) | 996 ms (862–1.112) |
+| Ventana principal · todo montado | 1.626,2 ms (pico 1.683,2) | **589,0 ms** (pico 622,9) | 2.640 ms |
+| JPEG 1200×800 · foto visible en frío | **319,8 ms** (pico 347,0) | 571,0 ms (pico 599,7; todo 580,5) | 980 ms (visor 2.440 ms) |
+| JPEG 1200×800 · Inicio rápido (`--precargar`, mismo `HWND`) | 110,6 ms (pico 125,0; ventana 59,2) | **93,0 ms** (pico 108,5; entrega 40,8) | 42,5 ms (ventana 198–252 ms) |
+| Vídeo H.264 720p · primer fotograma real en frío | **330,7 ms** (pico 370,5; relevo 2.031,5) | **654,9 ms** (vivo, pico 678,7) | 2.750 ms (pico 25 s) |
+| Vídeo HEVC `.mov` · primer fotograma real en frío | **464,3 ms** (pico 468,4; relevo 2.170,1) | **895,5 ms** (vivo, pico 926,6) | 2.500–2.900 ms |
+| Agente `mapa` 10.000 archivos (`--json`, 20×500) | 37,7 ms (mín. 37,3) | **37,2 ms** (mín. 33,4 / pico 58,4) | 284,7 ms |
 
 ## Benchmarks medidos v0.3 (CLI y motores, Windows 11, 16 hilos, mediana)
 

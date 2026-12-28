@@ -500,9 +500,27 @@ mod win {
     }
 
     pub fn is_cloud_only_win(path: &Path) -> bool {
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let raw = abs.to_string_lossy();
+        let extended = if raw.starts_with(r"\\?\") {
+            raw.into_owned()
+        } else if let Some(rest) = raw.strip_prefix(r"\\") {
+            format!(r"\\?\UNC\{}", rest.replace('/', r"\"))
+        } else {
+            format!(r"\\?\{}", raw.replace('/', r"\"))
+        };
+        let wide: Vec<u16> = extended.encode_utf16().chain([0]).collect();
         let attrs = unsafe { GetFileAttributesW(wide.as_ptr()) };
-        attrs != INVALID_FILE_ATTRIBUTES && (attrs & CLOUD_ONLY) != 0
+        if attrs == INVALID_FILE_ATTRIBUTES {
+            let err = unsafe { GetLastError() };
+            // 2 = ERROR_FILE_NOT_FOUND, 3 = ERROR_PATH_NOT_FOUND, 123 = ERROR_INVALID_NAME
+            if err == 2 || err == 3 || err == 123 {
+                return false;
+            }
+            // Fallar cerrado ante errores inesperados de atributos para no disparar descargas OneDrive.
+            return true;
+        }
+        (attrs & CLOUD_ONLY) != 0
     }
 
     pub fn open_default_win(path: &Path) -> io::Result<()> {

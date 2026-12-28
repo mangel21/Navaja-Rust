@@ -114,21 +114,21 @@ fn mark_timing(label: &str) {
 }
 
 fn parse_initial_open_arg() -> Option<String> {
-    let args: Vec<String> = env::args().skip(1).collect();
+    let args: Vec<std::ffi::OsString> = env::args_os().skip(1).collect();
     let mut i = 0;
     while i < args.len() {
-        let a = args[i].as_str();
+        let a = args[i].to_string_lossy();
         if a == "--puerto-instancia" {
             i += 2;
             continue;
         }
         if (a == "--abrir" || a == "--open") && i + 1 < args.len() {
-            return Some(args[i + 1].clone());
+            return Some(args[i + 1].to_string_lossy().into_owned());
         }
         if !a.starts_with('-') {
-            let p = Path::new(a);
+            let p = Path::new(&args[i]);
             if p.is_file() {
-                return Some(a.to_owned());
+                return Some(a.into_owned());
             }
         }
         i += 1;
@@ -1824,7 +1824,7 @@ fn run_smoke() -> Result<Value, String> {
 fn main() -> ExitCode {
     mark_timing("proceso");
 
-    if env::args().any(|a| a == "--smoke") {
+    if env::args_os().any(|a| a == "--smoke") {
         attach_parent_console_if_needed();
         return match run_smoke() {
             Ok(report) => {
@@ -1842,7 +1842,7 @@ fn main() -> ExitCode {
     }
 
     let initial_open = parse_initial_open_arg();
-    let preloaded = env::args().any(|a| a == "--precargar");
+    let preloaded = env::args_os().any(|a| a == "--precargar");
     let Ok(addr) = instance::address() else {
         return ExitCode::FAILURE;
     };
@@ -1920,7 +1920,7 @@ fn main() -> ExitCode {
                 .title(&title)
                 .inner_size(1280.0, 800.0)
                 .min_inner_size(960.0, 600.0)
-                .visible(!preloaded)
+                .visible(if cfg!(windows) { false } else { !preloaded })
                 .focused(false)
                 .background_color(dark)
                 .theme(Some(tauri::Theme::Dark))

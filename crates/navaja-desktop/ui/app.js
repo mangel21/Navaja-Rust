@@ -718,7 +718,7 @@
   }
 
   // ========= VISOR INTEGRADO (FOTO / VIDEO CON DESCRIPTOR VERSIONADO Y FFPROBE SOLAPADO) =========
-  function verifyVideoFrameAndMark(videoEl, reqId, desc) {
+  function verifyVideoFrameAndMark(videoEl, reqId, desc, onReady = null) {
     const checkFrame = () => {
       if (state.viewerReqId !== reqId) return;
       if (videoEl.readyState >= 2 && videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
@@ -742,6 +742,7 @@
           state.viewerFirstMarkSent = true;
           markTiming(`se ve ${desc.name}`);
         }
+        if (onReady) onReady();
       }
     };
     if (typeof videoEl.requestVideoFrameCallback === "function") {
@@ -823,18 +824,34 @@
         updateTopbar();
       }
 
+      let resolveFirstFrame = null;
+      const firstFramePromise = initial
+        ? new Promise((resolve) => {
+            let done = false;
+            resolveFirstFrame = () => {
+              if (!done) {
+                done = true;
+                resolve();
+              }
+            };
+            setTimeout(resolveFirstFrame, 2500);
+          })
+        : null;
+
       const startPlayback = (srcUrl) => {
         if (state.viewerReqId !== reqId) return;
         vidEl.src = srcUrl;
-        const onFrameTrigger = () => verifyVideoFrameAndMark(vidEl, reqId, desc);
+        const onFrameTrigger = () => verifyVideoFrameAndMark(vidEl, reqId, desc, resolveFirstFrame);
         vidEl.addEventListener("loadeddata", onFrameTrigger, { once: true });
         vidEl.addEventListener("playing", onFrameTrigger, { once: true });
+        vidEl.addEventListener("error", () => { if (resolveFirstFrame) resolveFirstFrame(); }, { once: true });
         vidEl.play().catch(() => {});
       };
 
       // Solapar ffprobe con la precarga nativa cuando el contenedor lo permite.
       if (cached && cached.needs_transcode && cached.transcode_url) {
         startPlayback(cached.transcode_url);
+        if (firstFramePromise) await firstFramePromise;
         return desc;
       }
       if (desc.preload_native_hint) {
@@ -859,8 +876,10 @@
         }).catch((e) => {
           if (state.viewerReqId !== reqId) return;
           state.viewerError = String(e);
+          if (resolveFirstFrame) resolveFirstFrame();
         });
       }
+      if (firstFramePromise) await firstFramePromise;
       return desc;
     }
 

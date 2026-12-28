@@ -2,16 +2,110 @@
 use crate::{AppState, mark_timing};
 use serde::{Deserialize, Serialize};
 use std::{
-    env,
+    collections::hash_map::RandomState,
+    env, fs,
+    hash::{BuildHasher, Hasher},
     io::{self, BufRead, BufReader, Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
-    sync::{Mutex, atomic::Ordering},
+    path::PathBuf,
+    sync::{Mutex, OnceLock, atomic::Ordering},
     time::Duration,
 };
 use tauri::{Emitter, Manager};
 
 const DEFAULT_PORT: u16 = 47629;
 const LIMIT: u64 = 256 * 1024;
+
+#[cfg(windows)]
+static RESIDENT_MUTEX: OnceLock<usize> = OnceLock::new();
+
+#[cfg(windows)]
+fn mutex_name_wide(port: u16) -> Vec<u16> {
+    format!("Local\\NavajaRustResident-{port}\0")
+        .encode_utf16()
+        .collect()
+}
+
+#[cfg(windows)]
+unsafe extern "system" {
+    fn CreateMutexW(
+        attrs: *const std::ffi::c_void,
+        initial_owner: i32,
+        name: *const u16,
+    ) -> *mut std::ffi::c_void;
+    fn OpenMutexW(
+        desired_access: u32,
+        inherit_handle: i32,
+        name: *const u16,
+    ) -> *mut std::ffi::c_void;
+}
+
+/// Comprueba en <0,05 ms si existe una instancia residente viva en este puerto,
+/// evitando esperar 15-30 ms en `TcpStream::connect_timeout` en arranques fríos.
+pub fn has_resident(port: u16) -> bool {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        let name = mutex_name_wide(port);
+        let h = OpenMutexW(SYNCHRONIZE, 0, name.as_ptr());
+        if h.is_null() {
+            return false;
+        }
+        CloseHandle(h);
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = port;
+        true
+    }
+}
+
+fn hold_resident_mutex(port: u16) {
+    #[cfg(windows)]
+    {
+        let _ = RESIDENT_MUTEX.get_or_init(|| unsafe {
+            let name = mutex_name_wide(port);
+            CreateMutexW(std::ptr::null(), 0, name.as_ptr()) as usize
+        });
+    }
+    #[cfg(not(windows))]
+    let _ = port;
+}
+
+fn generate_token() -> String {
+    let a = RandomState::new().build_hasher().finish();
+    let b = RandomState::new().build_hasher().finish();
+    format!("{a:016x}{b:016x}")
+}
+
+fn token_path(port: u16) -> PathBuf {
+    if let Some(home) = env::var_os("NAVAJA_HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(home).join(format!("ipc-{port}.token"));
+    }
+    if let Some(local) = env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        return PathBuf::from(local)
+            .join("Navaja")
+            .join(format!("ipc-{port}.token"));
+    }
+    env::temp_dir().join(format!("navaja-ipc-{port}.token"))
+}
+
+fn write_token(port: u16, token: &str) {
+    let p = token_path(port);
+    if let Some(parent) = p.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(&p, token);
+}
+
+fn read_token(port: u16) -> Option<String> {
+    fs::read_to_string(token_path(port))
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| s.len() >= 16)
+}
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Request {
@@ -37,9 +131,15 @@ impl Request {
 }
 
 pub fn address() -> io::Result<SocketAddr> {
-    let port = env::args()
-        .skip_while(|a| a != "--puerto-instancia")
-        .nth(1)
+    let mut args = env::args_os().skip(1);
+    let mut cli_port = None;
+    while let Some(arg) = args.next() {
+        if arg == "--puerto-instancia" {
+            cli_port = args.next().and_then(|v| v.to_str().map(str::to_owned));
+            break;
+        }
+    }
+    let port = cli_port
         .or_else(|| env::var("NAVAJA_IPC_PORT").ok())
         .or_else(|| env::var("NAVAJA_PORT").ok())
         .map_or(Some(DEFAULT_PORT), |s| s.parse().ok())
@@ -56,25 +156,46 @@ fn stream(socket: TcpStream) -> io::Result<BufReader<TcpStream>> {
     Ok(BufReader::new(socket))
 }
 
-pub fn forward(addr: SocketAddr, request: &Request) -> io::Result<()> {
+fn forward_with_token(
+    addr: SocketAddr,
+    request: &Request,
+    expected_token: Option<&str>,
+) -> io::Result<()> {
     let mut peer = stream(TcpStream::connect_timeout(
         &addr,
-        Duration::from_millis(15),
+        Duration::from_millis(150),
     )?)?;
-    // No transmitir rutas a otros servicios que puedan ocupar el puerto.
+    // Verificar servicio y secreto por usuario para no entregar rutas a procesos ajenos.
     let mut banner = String::new();
-    peer.by_ref().take(64).read_line(&mut banner)?;
-    let pid = banner
+    peer.by_ref().take(128).read_line(&mut banner)?;
+    let rest = banner
         .trim()
-        .strip_prefix("Navaja-Rust/1 ")
+        .strip_prefix("Navaja-Rust/2 ")
+        .ok_or_else(|| io::Error::other("Servicio desconocido"))?;
+    let mut parts = rest.split_whitespace();
+    let pid = parts
+        .next()
         .and_then(|s| s.parse::<u32>().ok())
         .filter(|&id| id > 0 && id < u32::MAX)
-        .ok_or_else(|| io::Error::other("Servicio desconocido"))?;
+        .ok_or_else(|| io::Error::other("PID no válido"))?;
+    let remote_token = parts
+        .next()
+        .ok_or_else(|| io::Error::other("Falta token"))?;
+    if let Some(expected) = expected_token
+        && remote_token != expected
+    {
+        return Err(io::Error::other("Token de sesión no coincide"));
+    }
     #[cfg(windows)]
     unsafe {
         windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid);
     }
-    writeln!(peer.get_mut(), "{}", serde_json::to_string(request)?)?;
+    writeln!(
+        peer.get_mut(),
+        "{}\t{}",
+        remote_token,
+        serde_json::to_string(request)?
+    )?;
     let mut ack = [0; 3];
     peer.read_exact(&mut ack)?;
     if &ack != b"OK\n" {
@@ -83,15 +204,42 @@ pub fn forward(addr: SocketAddr, request: &Request) -> io::Result<()> {
     Ok(())
 }
 
-fn receive(socket: TcpStream, deliver: impl FnOnce(Request) -> io::Result<()>) -> io::Result<()> {
+pub fn forward(addr: SocketAddr, request: &Request) -> io::Result<()> {
+    if !has_resident(addr.port()) {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "Sin instancia residente",
+        ));
+    }
+    let token = read_token(addr.port())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, "Token ausente"))?;
+    forward_with_token(addr, request, Some(&token))
+}
+
+fn receive(
+    socket: TcpStream,
+    token: &str,
+    deliver: impl FnOnce(Request) -> io::Result<()>,
+) -> io::Result<()> {
     let mut peer = stream(socket)?;
-    writeln!(peer.get_mut(), "Navaja-Rust/1 {}", std::process::id())?;
+    writeln!(
+        peer.get_mut(),
+        "Navaja-Rust/2 {} {token}",
+        std::process::id()
+    )?;
     let mut line = String::new();
     peer.by_ref().take(LIMIT).read_line(&mut line)?;
     if !line.ends_with('\n') {
         return Err(io::Error::other("Mensaje incompleto"));
     }
-    let req: Request = serde_json::from_str(&line)?;
+    let (client_token, payload) = line
+        .trim_end_matches(&['\r', '\n'][..])
+        .split_once('\t')
+        .ok_or_else(|| io::Error::other("Formato de entrega no válido"))?;
+    if client_token != token {
+        return Err(io::Error::other("Token rechazado"));
+    }
+    let req: Request = serde_json::from_str(payload)?;
     if req
         .paths
         .iter()
@@ -109,9 +257,16 @@ fn receive(socket: TcpStream, deliver: impl FnOnce(Request) -> io::Result<()>) -
 pub struct Inbox(pub Mutex<Option<Vec<Request>>>);
 
 pub fn serve(listener: TcpListener, app: tauri::AppHandle) {
+    let port = listener
+        .local_addr()
+        .map(|a| a.port())
+        .unwrap_or(DEFAULT_PORT);
+    let token = generate_token();
+    write_token(port, &token);
+    hold_resident_mutex(port);
     std::thread::spawn(move || {
         for socket in listener.incoming().flatten() {
-            let _ = receive(socket, |request| {
+            let _ = receive(socket, &token, |request| {
                 let inbox = app.state::<Inbox>();
                 let mut queue = inbox.0.lock().unwrap();
                 if let Some(q) = queue.as_mut() {
@@ -229,15 +384,17 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let req = Request::new(Some("Dársena — ñ.txt"));
         let expected = req.paths.clone();
+        let token = generate_token();
+        let srv_token = token.clone();
         let server = std::thread::spawn(move || {
-            receive(listener.accept().unwrap().0, |msg| {
+            receive(listener.accept().unwrap().0, &srv_token, |msg| {
                 assert!(msg.open);
                 assert_eq!(msg.paths, expected);
                 Ok(())
             })
             .unwrap()
         });
-        forward(addr, &req).unwrap();
+        forward_with_token(addr, &req, Some(&token)).unwrap();
         server.join().unwrap();
     }
 }
