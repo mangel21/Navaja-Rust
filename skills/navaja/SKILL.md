@@ -13,16 +13,16 @@ Always pass `--json` for machine-readable output. Exit code `0` = success, `1` =
 
 ```powershell
 # Low-token folder x-ray: counts/bytes by family, heaviest files/dirs, OneDrive cloud-only count
-navaja --json mapa "C:\Users\migue\Downloads" --top 15
+navaja --json mapa "$env:USERPROFILE\Downloads" --top 15
 
 # Fast directory listing (folders first, Win32 attributes + F_CLOUD flag)
-navaja --json ls "C:\Users\migue\Downloads" --orden fecha
+navaja --json ls "$env:USERPROFILE\Downloads" --orden fecha
 
 # Parallel multi-core recursive filename search (* and ? wildcards, skips .git/node_modules)
 navaja --json buscar "C:\Proyectos" "*factura*.pdf" --limite 200
 
 # Exact 3-phase duplicate finder (size -> 4 KB hash -> full parallel SHA-256, skips cloud-only)
-navaja --json duplicados "C:\Users\migue\Downloads" --min-kb 10
+navaja --json duplicados "$env:USERPROFILE\Downloads" --min-kb 10
 ```
 
 ## 2. Safe, Reversible File Organization (`--simular` dry-run first!)

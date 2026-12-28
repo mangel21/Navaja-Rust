@@ -2,9 +2,9 @@
 
 use navaja_core::{Kind, ext_of, human_size, kind_of, unique_path};
 use navaja_fs::{
-    DriveInfo, F_DIR, QuickPlace, Sort, create_folder, is_cloud_only, list_dir, list_drives,
-    open_default, quick_places, rename_entry, reveal_in_explorer, search_dir, sha256_file,
-    sort_entries, trash_paths,
+    DriveInfo, Entry, F_CLOUD, F_DIR, QuickPlace, Sort, create_folder, is_cloud_only, list_dir,
+    list_drives, open_default, quick_places, rename_entry, reveal_in_explorer, search_dir,
+    sha256_file, sort_entries, trash_paths,
 };
 use navaja_image::{
     Options as ImageOptions, TARGETS as IMAGE_TARGETS, convert_batch, parse_background,
@@ -166,6 +166,19 @@ struct DirEntryDto {
     modified: i64,
     ext: String,
     kind: Option<Kind>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct MediaSiblingItem {
+    path: String,
+    name: String,
+    media_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct MediaSiblingsResponse {
+    index: usize,
+    items: Vec<MediaSiblingItem>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -774,11 +787,18 @@ fn cmd_quick_look(
                     }
                 }
             }
-            Some(Kind::Audio) => match navaja_media::ffprobe(&p) {
-                Ok(Some(v)) => ffprobe = Some(v),
-                Ok(None) => {}
-                Err(e) => error = Some(e.to_string()),
-            },
+            Some(Kind::Audio) => {
+                if let Some(srv) = media.as_ref()
+                    && let Ok(url) = srv.register(&p)
+                {
+                    media_url = Some(url);
+                }
+                match navaja_media::ffprobe(&p) {
+                    Ok(Some(v)) => ffprobe = Some(v),
+                    Ok(None) => {}
+                    Err(e) => error = Some(e.to_string()),
+                }
+            }
             _ => {
                 if is_text_preview_ext(&ext) || size <= 64 * 1024 {
                     if let Some((snippet, trunc)) = read_text_snippet(&p, 16 * 1024) {
@@ -1173,6 +1193,120 @@ async fn load_places_and_drives() -> Result<PlacesAndDrives, String> {
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+fn parse_media_kind(kind: &str, path: &Path) -> Result<Kind, String> {
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "image" => Ok(Kind::Image),
+        "audio" => Ok(Kind::Audio),
+        "video" => Ok(Kind::Video),
+        "" => kind_of(path)
+            .filter(|k| matches!(k, Kind::Image | Kind::Audio | Kind::Video))
+            .ok_or_else(|| "Tipo de medio no compatible para navegación de carpeta.".to_owned()),
+        other => Err(format!("Tipo de medio no soportado: «{other}».")),
+    }
+}
+
+fn select_media_siblings_from_entries(
+    dir: &Path,
+    target_name: &str,
+    target_kind: Kind,
+    mut entries: Vec<Entry>,
+    media: Option<&MediaServer>,
+) -> MediaSiblingsResponse {
+    sort_entries(&mut entries, Sort::Name);
+
+    let base_str = dir.to_string_lossy().into_owned();
+    let needs_sep = !base_str.ends_with('\\') && !base_str.ends_with('/');
+
+    let filtered: Vec<(String, String)> = entries
+        .into_iter()
+        .filter(|e| {
+            (e.1 & F_DIR) == 0
+                && (e.1 & F_CLOUD) == 0
+                && kind_of(&e.0) == Some(target_kind)
+        })
+        .map(|e| {
+            let mut full = String::with_capacity(base_str.len() + 1 + e.0.len());
+            full.push_str(&base_str);
+            if needs_sep {
+                full.push('\\');
+            }
+            full.push_str(&e.0);
+            (full, e.0)
+        })
+        .collect();
+
+    let index = filtered
+        .iter()
+        .position(|(_, name)| {
+            #[cfg(windows)]
+            {
+                name.eq_ignore_ascii_case(target_name)
+            }
+            #[cfg(not(windows))]
+            {
+                name == target_name
+            }
+        })
+        .unwrap_or(0);
+
+    const PRELOAD_RADIUS: usize = 4;
+    let items = filtered
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (full, name))| {
+            let media_url = if idx.abs_diff(index) <= PRELOAD_RADIUS {
+                media.and_then(|srv| srv.register(Path::new(&full)).ok())
+            } else {
+                None
+            };
+            MediaSiblingItem {
+                path: full,
+                name,
+                media_url,
+            }
+        })
+        .collect();
+
+    MediaSiblingsResponse { index, items }
+}
+
+fn cmd_list_media_siblings(
+    path: String,
+    kind: String,
+    media: Option<Arc<MediaServer>>,
+) -> Result<MediaSiblingsResponse, String> {
+    let raw = PathBuf::from(path.trim());
+    let target_kind = parse_media_kind(&kind, &raw)?;
+    let abs = std::path::absolute(&raw).unwrap_or(raw);
+    let dir = abs
+        .parent()
+        .ok_or_else(|| "No se pudo determinar la carpeta del archivo.".to_owned())?;
+    let target_name = abs
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let entries = list_dir(dir).map_err(|e| format!("No se pudo leer la carpeta: {e}"))?;
+    Ok(select_media_siblings_from_entries(
+        dir,
+        &target_name,
+        target_kind,
+        entries,
+        media.as_deref(),
+    ))
+}
+
+#[tauri::command]
+async fn list_media_siblings(
+    path: String,
+    kind: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<MediaSiblingsResponse, String> {
+    let media = state.ensure_media();
+    tauri::async_runtime::spawn_blocking(move || cmd_list_media_siblings(path, kind, media))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -2011,6 +2145,7 @@ fn main() -> ExitCode {
             mark_timing_event,
             load_places_and_drives,
             open_media_descriptor,
+            list_media_siblings,
             probe_video_plan,
             open_viewer_window,
             close_viewer_window,
@@ -2077,5 +2212,122 @@ mod tests {
                 .unwrap()
                 >= 1
         );
+    }
+
+    #[test]
+    fn list_media_siblings_natural_order_and_preload_window() {
+        let tmp = tempfile::tempdir().unwrap();
+        for i in [10, 2, 1, 12, 3, 4, 5, 6, 7, 8, 9, 11] {
+            fs::write(tmp.path().join(format!("foto{i}.jpg")), b"jpg").unwrap();
+        }
+        fs::write(tmp.path().join("nota.txt"), b"txt").unwrap();
+        fs::write(tmp.path().join("clip.mp4"), b"mp4").unwrap();
+        fs::create_dir(tmp.path().join("sub")).unwrap();
+
+        let srv = Arc::new(MediaServer::start().unwrap());
+        let target = tmp.path().join("foto6.jpg");
+        let res = cmd_list_media_siblings(
+            target.to_string_lossy().into_owned(),
+            "image".to_owned(),
+            Some(srv),
+        )
+        .unwrap();
+
+        let names: Vec<&str> = res.items.iter().map(|it| it.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "foto1.jpg",
+                "foto2.jpg",
+                "foto3.jpg",
+                "foto4.jpg",
+                "foto5.jpg",
+                "foto6.jpg",
+                "foto7.jpg",
+                "foto8.jpg",
+                "foto9.jpg",
+                "foto10.jpg",
+                "foto11.jpg",
+                "foto12.jpg"
+            ]
+        );
+        assert_eq!(res.index, 5);
+        for (idx, item) in res.items.iter().enumerate() {
+            if idx.abs_diff(5) <= 4 {
+                assert!(
+                    item.media_url.is_some(),
+                    "esperaba media_url para vecino cercano {idx}"
+                );
+            } else {
+                assert!(
+                    item.media_url.is_none(),
+                    "no esperaba media_url fuera de ventana ±4 en {idx}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn list_media_siblings_skips_cloud_only_and_dirs() {
+        let dir = Path::new(r"C:\muestra");
+        let entries = vec![
+            Entry("carpeta".into(), F_DIR, 0, 0),
+            Entry("pista10.mp3".into(), 0, 100, 0),
+            Entry("pista2.mp3".into(), F_CLOUD, 200, 0),
+            Entry("pista1.wav".into(), 0, 300, 0),
+            Entry("pista3.flac".into(), 0, 400, 0),
+            Entry("nube.ogg".into(), F_CLOUD, 500, 0),
+            Entry("foto.jpg".into(), 0, 600, 0),
+        ];
+        let res = select_media_siblings_from_entries(dir, "pista3.flac", Kind::Audio, entries, None);
+        let names: Vec<&str> = res.items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, vec!["pista1.wav", "pista3.flac", "pista10.mp3"]);
+        assert_eq!(res.index, 1);
+    }
+
+    #[test]
+    fn audio_descriptor_and_http_range_206() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpStream;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let wav = tmp.path().join("tono.wav");
+        // Cabecera RIFF/WAVE mínima válida con 16 bytes de datos PCM
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&52u32.to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        bytes.extend_from_slice(&1u16.to_le_bytes()); // mono
+        bytes.extend_from_slice(&8000u32.to_le_bytes());
+        bytes.extend_from_slice(&16000u32.to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&[0u8; 16]);
+        fs::write(&wav, &bytes).unwrap();
+
+        let srv = MediaServer::start().unwrap();
+        let desc = srv.describe(&wav).unwrap();
+        assert_eq!(desc.kind, Some(Kind::Audio));
+        assert!(!desc.cloud_only);
+        let url = desc.media_url.expect("audio debe tener media_url");
+
+        let rest = url.strip_prefix("http://").unwrap();
+        let (addr, req_path) = rest.split_once('/').unwrap();
+        let mut stream = TcpStream::connect(addr).unwrap();
+        write!(
+            stream,
+            "GET /{req_path} HTTP/1.1\r\nHost: {addr}\r\nRange: bytes=0-3\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut resp = Vec::new();
+        stream.read_to_end(&mut resp).unwrap();
+        let resp_str = String::from_utf8_lossy(&resp);
+        assert!(resp_str.starts_with("HTTP/1.1 206"), "esperaba 206: {resp_str}");
+        assert!(resp_str.contains("Content-Range: bytes 0-3/"), "{resp_str}");
+        assert!(resp.ends_with(b"RIFF"), "payload parcial inesperado");
     }
 }

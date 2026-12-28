@@ -24,7 +24,8 @@ use windows::{
             MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
             MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED, MF_SOURCE_READERF_ENDOFSTREAM, MF_VERSION,
             MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromURL, MFMediaType_Video,
-            MFSTARTUP_NOSOCKET, MFShutdown, MFStartup, MFVideoFormat_RGB32,
+            MFSTARTUP_NOSOCKET, MFShutdown, MFStartup, MFVideoFormat_HEVC, MFVideoFormat_HEVC_ES,
+            MFVideoFormat_RGB32,
         },
         System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
     },
@@ -126,19 +127,30 @@ fn decode_video_frame0_mf(path: &Path) -> Option<image::RgbaImage> {
             let reader: IMFSourceReader = MFCreateSourceReaderFromURL(&hpath, &attrs).ok()?;
 
             let mut rotation = 0u32;
+            let mut is_hevc = false;
             if let Ok(native_mt) =
                 reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0)
-                && let Ok(rot) = native_mt.GetUINT32(&MF_MT_VIDEO_ROTATION)
             {
-                rotation = rot;
+                if let Ok(rot) = native_mt.GetUINT32(&MF_MT_VIDEO_ROTATION) {
+                    rotation = rot;
+                }
+                if let Ok(subtype) = native_mt.GetGUID(&MF_MT_SUBTYPE) {
+                    is_hevc = subtype == MFVideoFormat_HEVC || subtype == MFVideoFormat_HEVC_ES;
+                }
             }
 
             let mt: IMFMediaType = MFCreateMediaType().ok()?;
             mt.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).ok()?;
             mt.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32).ok()?;
-            reader
+            if reader
                 .SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, None, &mt)
-                .ok()?;
+                .is_err()
+            {
+                // Si el subtipo nativo es HEVC y SetCurrentMediaType(RGB32) falla (sin extensión
+                // HEVC de Microsoft), salir al instante sin iterar ReadSample para pasar a ffmpeg.
+                let _ = is_hevc;
+                return None;
+            }
 
             let read_media_dims = |r: &IMFSourceReader| -> Option<(u32, u32, bool, usize, u32)> {
                 let cur = r

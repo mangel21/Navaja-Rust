@@ -65,6 +65,7 @@ pub struct PlaybackAnalysis {
     pub has_audio: bool,
     pub width: u32,
     pub height: u32,
+    pub fps: f64,
     pub duration_secs: f64,
     pub rotation: i32,
     pub is_hevc: bool,
@@ -184,6 +185,31 @@ fn is_direct_audio_codec(codec: &str) -> bool {
     ) || codec.starts_with("pcm_")
 }
 
+fn parse_fps(video: &Value) -> f64 {
+    for key in ["avg_frame_rate", "r_frame_rate"] {
+        if let Some(raw) = video.get(key).and_then(Value::as_str) {
+            if let Some((num, den)) = raw.split_once('/') {
+                if let (Ok(n), Ok(d)) = (num.trim().parse::<f64>(), den.trim().parse::<f64>())
+                    && d > 0.0
+                    && n > 0.0
+                {
+                    let fps = n / d;
+                    if fps.is_finite() && fps >= 1.0 && fps <= 240.0 {
+                        return fps;
+                    }
+                }
+            } else if let Ok(fps) = raw.trim().parse::<f64>()
+                && fps.is_finite()
+                && fps >= 1.0
+                && fps <= 240.0
+            {
+                return fps;
+            }
+        }
+    }
+    30.0
+}
+
 /// Clasifica un vídeo analizado con FFprobe separando explícitamente HEVC con transcodificación,
 /// remux solo-audio (p. ej. H.264 + ALAC) y reproducción directa nativa en WebView2.
 pub fn classify_playback_plan(json: &Value, ext: &str) -> Result<PlaybackAnalysis, String> {
@@ -217,6 +243,7 @@ pub fn classify_playback_plan(json: &Value, ext: &str) -> Result<PlaybackAnalysi
     } else {
         (raw_w, raw_h)
     };
+    let fps = parse_fps(video);
     let duration_secs = json
         .get("format")
         .and_then(|f| f.get("duration"))
@@ -259,6 +286,7 @@ pub fn classify_playback_plan(json: &Value, ext: &str) -> Result<PlaybackAnalysi
         has_audio,
         width,
         height,
+        fps,
         duration_secs,
         rotation,
         is_hevc,
@@ -528,6 +556,25 @@ fn spawn_transcode_stream(path: &Path, mode: TranscodeMode) -> io::Result<std::p
 }
 
 fn serve(req: Request, reg: &RwLock<ServerRegistry>) -> io::Result<()> {
+    if *req.method() == Method::Options {
+        let headers = vec![
+            header("Access-Control-Allow-Origin", "*"),
+            header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS"),
+            header("Access-Control-Allow-Headers", "Range"),
+            header(
+                "Access-Control-Expose-Headers",
+                "Content-Range, Accept-Ranges, Content-Length",
+            ),
+            header("Access-Control-Max-Age", "3600"),
+        ];
+        return req.respond(Response::new(
+            StatusCode(204),
+            headers,
+            io::empty(),
+            Some(0),
+            None,
+        ));
+    }
     if !matches!(req.method(), Method::Get | Method::Head) {
         return req.respond(Response::empty(405));
     }
@@ -567,6 +614,10 @@ fn serve(req: Request, reg: &RwLock<ServerRegistry>) -> io::Result<()> {
                 header("Cache-Control", "private, max-age=3600, immutable"),
                 header("Content-Type", mime_type(&path)),
                 header("Access-Control-Allow-Origin", "*"),
+                header(
+                    "Access-Control-Expose-Headers",
+                    "Content-Range, Accept-Ranges, Content-Length",
+                ),
                 header("Timing-Allow-Origin", "*"),
             ];
             let (status, count) =

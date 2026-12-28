@@ -26,10 +26,12 @@ import time
 from pathlib import Path
 from PIL import Image, ImageDraw
 
-RUST_EXE = Path(r"C:\Users\migue\OneDrive\Escritorio\Navaja-Rust\target\release\navaja-desktop.exe")
-BLOOD_EXE = Path(r"C:\Users\migue\OneDrive\Escritorio\Navaja-Blood\ui_spike\navaja-blood-ui.exe")
-RUST_CLI = Path(r"C:\Users\migue\OneDrive\Escritorio\Navaja-Rust\target\release\navaja.exe")
-BLOOD_CLI = Path(r"C:\Users\migue\OneDrive\Escritorio\Navaja-Blood\navaja-blood.exe")
+REPO_ROOT = Path(__file__).resolve().parents[1]
+BLOOD_ROOT = Path(os.environ.get("NAVAJA_BLOOD_DIR", str(REPO_ROOT.parent / "Navaja-Blood")))
+RUST_EXE = REPO_ROOT / "target" / "release" / "navaja-desktop.exe"
+BLOOD_EXE = BLOOD_ROOT / "ui_spike" / "navaja-blood-ui.exe"
+RUST_CLI = REPO_ROOT / "target" / "release" / "navaja.exe"
+BLOOD_CLI = BLOOD_ROOT / "navaja-blood.exe"
 
 user32 = ctypes.windll.user32
 kernel32 = ctypes.windll.kernel32

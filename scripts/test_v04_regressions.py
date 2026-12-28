@@ -27,8 +27,10 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 import websockets
 
-RUST_EXE = Path(r"C:\Users\migue\OneDrive\Escritorio\Navaja-Rust\target\release\navaja-desktop.exe")
-BLOOD_EXE = Path(r"C:\Users\migue\OneDrive\Escritorio\Navaja-Blood\ui_spike\navaja-blood-ui.exe")
+REPO_ROOT = Path(__file__).resolve().parents[1]
+BLOOD_ROOT = Path(os.environ.get("NAVAJA_BLOOD_DIR", str(REPO_ROOT.parent / "Navaja-Blood")))
+RUST_EXE = REPO_ROOT / "target" / "release" / "navaja-desktop.exe"
+BLOOD_EXE = BLOOD_ROOT / "ui_spike" / "navaja-blood-ui.exe"
 
 user32 = ctypes.windll.user32
 kernel32 = ctypes.windll.kernel32

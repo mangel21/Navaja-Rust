@@ -4,6 +4,17 @@ Reescritura nativa en **Rust** (`x86_64-pc-windows-msvc`) de **Navaja**: explora
 
 Consulta [ARCHITECTURE.md](ARCHITECTURE.md) para el diseño completo y [`skills/navaja/SKILL.md`](skills/navaja/SKILL.md) para la skill lista para agentes.
 
+## Novedades en v0.7 (visor Zeiger 128×, reproductor de audio nativo Untitled y vídeo avanzado)
+
+- **Visor de fotos nivel Zeiger (`#view-viewer` + `list_media_siblings`):**
+  - Zoom fluido hacia el cursor hasta **128×** (`rueda`, `+`, `-`, `0`, `1`), renderizado `image-rendering: pixelated` y rejilla de píxeles alineada en `<canvas>` a partir de 12×.
+  - Arrastrar para desplazar (*pan*), **cuentagotas (`C`)** con lectura de píxel real y copia de `#RRGGBB`, rotación de vista (`R`, 0/90/180/270°), modo foco (`F`), envío reversible a Papelera (`Supr` avanzando al siguiente archivo) y precarga silenciosa de ±4 vecinos de la carpeta (en orden natural y saltando `CLOUD_ONLY` sin descargar de OneDrive).
+- **Reproductor de audio nativo estilo Untitled (cero dependencias externas):**
+  - Disco vinilo giratorio acoplado a `audio.currentTime` (sombra fija) con brazo/aguja animado, forma de onda real decodificada con `AudioContext.decodeAudioData` (acotada a ≤ 25 MB con fallback determinista) arrastrable como una cinta bajo cabezal fijo, cola automática de la carpeta (`←`/`→` y panel `L`), velocidad (`0,5×`–`2×`), repetir/aleatorio, `navigator.mediaSession` y pausa mutua con vídeo.
+- **Reproductor de vídeo mejorado + salto rápido HEVC:**
+  - Arrastre horizontal para *scrubbing*, mantener pulsado para `2×` temporal, rueda `±5 s`, avance fotograma a fotograma (`,` / `.`) usando el `fps` real de `PlaybackAnalysis`, velocidad, repetir y cola de carpeta (`L`).
+  - En `startup.rs`, detección temprana de `MFVideoFormat_HEVC` sin decodificador para saltar al instante al fallback `ffmpeg` BMP sin iterar `ReadSample`.
+
 ## Novedades en v0.6 (Media Foundation nativo, `DWMWA_CLOAK`, relevo sin parpadeo y endurecimiento Win32/COM)
 
 - **Arranque en frío por debajo de 300 ms (`DWMWA_CLOAK` + pintado síncrono + mutex con nombre):**
@@ -56,15 +67,15 @@ cargo test --workspace --lib --bins --tests
 cargo build --release --workspace
 ```
 
-**40/40 pruebas en verde** (0 fallos), `--smoke` de escritorio en verde (`"ok": true`, v0.6.0) y **suite de regresiones gráficas v0.6 en verde** (`scripts/test_v04_regressions.py`, incluyendo arranque nativo previo a WebView2 con Media Foundation H.264, EXIF 6, vídeo 854×480 / rotación 270° e Inicio rápido autenticado).
+**43/43 pruebas en verde** (0 fallos), `--smoke` de escritorio en verde (`"ok": true`, v0.7.0) y **suite de regresiones gráficas v0.7 en verde** (`scripts/test_v04_regressions.py`, incluyendo arranque nativo previo a WebView2 con Media Foundation H.264, EXIF 6, visor Zeiger 128×/cuentagotas, audio nativo con forma de onda e Inicio rápido autenticado).
 
 ## Uso de la CLI (`navaja.exe`)
 
 ```powershell
 # Inspección rápida para humanos o agentes (sin descargar archivos OneDrive solo nube)
-.\target\release\navaja.exe --json mapa "C:\Users\migue\Downloads" --top 15
-.\target\release\navaja.exe --json duplicados "C:\Users\migue\Downloads" --min-kb 10
-.\target\release\navaja.exe --json ls "C:\Users\migue\Downloads" --orden fecha
+.\target\release\navaja.exe --json mapa "$env:USERPROFILE\Downloads" --top 15
+.\target\release\navaja.exe --json duplicados "$env:USERPROFILE\Downloads" --min-kb 10
+.\target\release\navaja.exe --json ls "$env:USERPROFILE\Downloads" --orden fecha
 .\target\release\navaja.exe --json buscar "C:\Proyectos" "*factura*"
 
 # Organización segura con simulación previa (--simular) y Papelera de Windows

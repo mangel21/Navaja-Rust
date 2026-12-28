@@ -424,14 +424,44 @@ html, body {
   overflow: hidden;
   background: var(--bg);
 }
+.viewer-stage.pan-ready { cursor: grab; }
+.viewer-stage.panning { cursor: grabbing; }
+.viewer-stage.eyedropper-active { cursor: crosshair; }
+
 .viewer-img {
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;
   display: block;
   image-orientation: from-image;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+.viewer-img.transformed {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  max-width: none;
+  max-height: none;
+  object-fit: fill;
+  transform-origin: center center;
+  will-change: transform;
+}
+.viewer-img.pixelated {
+  image-rendering: pixelated;
 }
 .viewer-img[hidden] { display: none; }
+
+.viewer-grid {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 4;
+}
+.viewer-grid[hidden] { display: none; }
+
 .viewer-video {
   max-width: 100%;
   max-height: 100%;
@@ -439,8 +469,362 @@ html, body {
   height: 100%;
   object-fit: contain;
   background: #000;
+  touch-action: none;
 }
 .viewer-video[hidden] { display: none; }
+
+.viewer-hud {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 5px 12px;
+  border-radius: var(--radius);
+  background: var(--scrim);
+  border: 1px solid var(--line-2);
+  color: var(--fg);
+  font-size: 12.5px;
+  letter-spacing: 0.02em;
+  pointer-events: none;
+  z-index: 12;
+  white-space: nowrap;
+}
+.viewer-hud[hidden] { display: none; }
+
+/* Reproductor de audio monocromo estilo Untitled */
+.audio-stage {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px 28px;
+  background: var(--bg);
+}
+.audio-stage[hidden] { display: none; }
+
+.audio-deck {
+  width: min(560px, 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+}
+
+.audio-turntable {
+  position: relative;
+  width: 248px;
+  height: 248px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.audio-shadow {
+  position: absolute;
+  width: 224px;
+  height: 224px;
+  border-radius: 50%;
+  box-shadow: 0 22px 42px rgba(0, 0, 0, 0.58), 0 4px 14px rgba(0, 0, 0, 0.36);
+  pointer-events: none;
+}
+
+.audio-vinyl {
+  position: relative;
+  width: 228px;
+  height: 228px;
+  border-radius: 50%;
+  will-change: transform;
+}
+.audio-vinyl-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.audio-vinyl-label {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  pointer-events: none;
+}
+.audio-vinyl-fmt {
+  font-family: "Barlow Semi Condensed", "Barlow", sans-serif;
+  font-weight: 600;
+  font-size: 13px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #0b0b0c;
+  transform: translateY(-2px);
+}
+.audio-vinyl-sub {
+  font-size: 9.5px;
+  color: #4a4a4f;
+  transform: translateY(2px);
+}
+.audio-spindle {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: var(--bg);
+  border: 1.5px solid #333337;
+}
+
+.audio-sheen {
+  position: absolute;
+  width: 228px;
+  height: 228px;
+  border-radius: 50%;
+  background: conic-gradient(
+    from 35deg,
+    transparent 0deg,
+    rgba(255, 255, 255, 0.07) 26deg,
+    transparent 58deg,
+    transparent 180deg,
+    rgba(255, 255, 255, 0.05) 210deg,
+    transparent 244deg
+  );
+  pointer-events: none;
+}
+
+.audio-tonearm {
+  position: absolute;
+  top: -4px;
+  right: -28px;
+  width: 90px;
+  height: 200px;
+  transform-origin: 62px 24px;
+  transform: rotate(-22deg);
+  transition: transform 360ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+  z-index: 3;
+}
+.audio-tonearm.playing {
+  transform: rotate(2deg);
+}
+
+.audio-meta-head {
+  text-align: center;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.audio-track-title {
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 520px;
+}
+.audio-track-sub {
+  font-size: 12px;
+}
+
+.audio-tape-wrap {
+  position: relative;
+  width: 100%;
+  height: 78px;
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius);
+  overflow: hidden;
+  cursor: ew-resize;
+  touch-action: none;
+}
+.audio-tape-wrap.dragging {
+  border-color: var(--paper);
+}
+.audio-waveform {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.audio-playhead {
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  background: var(--paper);
+  pointer-events: none;
+}
+.audio-playhead::before,
+.audio-playhead::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  width: 6px;
+  height: 6px;
+  transform: translateX(-50%);
+  border-radius: 50%;
+  background: var(--paper);
+}
+.audio-playhead::before { top: -3px; }
+.audio-playhead::after { bottom: -3px; }
+
+.audio-time-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--fg-2);
+  margin-top: -8px;
+}
+
+.audio-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.ac-btn {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  color: var(--fg-2);
+  cursor: pointer;
+}
+.ac-btn:hover { background: var(--raise); color: var(--fg); }
+.ac-btn[aria-pressed="true"] {
+  background: var(--raise-2);
+  border-color: var(--line-3);
+  color: var(--paper);
+}
+.ac-btn.ac-play {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--paper);
+  border-color: var(--paper);
+  color: var(--ink);
+}
+.ac-btn.ac-play:hover { opacity: 0.9; background: var(--paper); color: var(--ink); }
+.ac-sub {
+  position: absolute;
+  right: 3px;
+  bottom: 2px;
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--paper);
+}
+.ac-sep { width: 1px; height: 20px; background: var(--line-2); margin: 0 2px; }
+.ac-pill {
+  height: 28px;
+  padding: 0 9px;
+  background: var(--bg);
+  border: 1px solid var(--line-2);
+  border-radius: 4px;
+  color: var(--fg-2);
+  font: 500 12px/1 "Barlow", sans-serif;
+  cursor: pointer;
+}
+.ac-pill.mono { font-family: "JetBrains Mono", monospace; }
+.ac-pill:hover { border-color: var(--line-3); color: var(--fg); }
+.ac-pill[aria-pressed="true"] {
+  background: var(--paper);
+  border-color: var(--paper);
+  color: var(--ink);
+}
+.audio-vol {
+  width: 72px;
+  accent-color: var(--paper);
+  cursor: pointer;
+}
+
+/* Panel lateral desplegable de cola (L) */
+.viewer-queue {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 280px;
+  max-width: 80vw;
+  background: var(--panel);
+  border-left: 1px solid var(--line-2);
+  display: flex;
+  flex-direction: column;
+  z-index: 15;
+  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.35);
+}
+.viewer-queue[hidden] { display: none; }
+.vq-head {
+  height: 36px;
+  padding: 0 10px 0 12px;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.vq-title { font-size: 13px; font-weight: 600; color: var(--fg); margin-right: auto; }
+.vq-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px;
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.vq-item {
+  width: 100%;
+  padding: 7px 9px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg-2);
+  font: 400 12.5px/1.25 "Barlow", sans-serif;
+  text-align: left;
+  cursor: pointer;
+}
+.vq-item:hover { background: var(--raise); color: var(--fg); }
+.vq-item.active {
+  background: var(--raise-2);
+  border-color: var(--line-2);
+  color: var(--fg);
+  font-weight: 600;
+}
+.vq-idx {
+  width: 24px;
+  flex: 0 0 24px;
+  font-size: 11px;
+  color: var(--fg-3);
+  text-align: right;
+}
+.vq-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .viewer-notice {
   display: flex;
   flex-direction: column;
@@ -452,16 +836,80 @@ html, body {
   background: var(--panel);
 }
 .viewer-notice[hidden] { display: none; }
+
 .viewer-foot {
   height: 28px;
   flex: 0 0 28px;
-  padding: 0 12px;
+  padding: 0 10px;
   border-top: 1px solid var(--line);
   background: var(--rail);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
+  min-width: 0;
+}
+.viewer-path {
+  flex: 1 1 160px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.viewer-info {
+  flex: 0 1 auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.viewer-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.vt-group {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+.vt-group[hidden] { display: none; }
+.vt-btn {
+  height: 22px;
+  padding: 0 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: transparent;
+  border: 1px solid var(--line-2);
+  border-radius: 4px;
+  color: var(--fg-2);
+  font: 500 11.5px/1 "Barlow", sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.vt-btn.mono { font-family: "JetBrains Mono", monospace; }
+.vt-btn:hover { background: var(--raise); color: var(--fg); }
+.vt-btn[aria-pressed="true"] {
+  background: var(--paper);
+  border-color: var(--paper);
+  color: var(--ink);
+}
+.vt-btn.vt-danger:hover { border-color: var(--err); color: var(--err); }
+.vt-counter, .vt-zoom { font-size: 11.5px; padding: 0 3px; }
+.vt-swatch {
+  width: 11px;
+  height: 11px;
+  border-radius: 2px;
+  border: 1px solid rgba(128, 128, 128, 0.55);
+  display: inline-block;
+}
+.vt-swatch[hidden] { display: none; }
+
+/* Modo foco (F): oculta pie y controles dejando solo el medio (manteniendo topbar 34px) */
+#view-viewer.viewer-focus .viewer-foot,
+#view-viewer.viewer-focus .viewer-queue {
+  display: none;
 }
 
 .workspace {

@@ -18,7 +18,7 @@
           <line x1="14.2" y1="7.3" x2="17.7" y2="10.8" stroke="currentColor" stroke-width="1.4"/>
         </svg>
         <span class="brand-name">Navaja</span>
-        <span class="brand-ver">0.6</span>
+        <span class="brand-ver">0.7</span>
       </button>
 
       <nav class="nav">
@@ -85,20 +85,148 @@
       </header>
 
       <div class="views-host">
-      <!-- VISTA 0: VISOR RAPIDO (Foto / Video con descriptor versionado y 34 px reservados) -->
+      <!-- VISTA 0: VISOR RAPIDO (Foto nivel Zeiger / Audio estilo Untitled / Video mejorado, 34 px reservados) -->
       <section id="view-viewer" class="view">
         <div class="viewer-shell">
           <div id="viewer-stage" class="viewer-stage">
-            <img id="viewer-img" class="viewer-img" elementtiming="foto" alt="" hidden />
-            <video id="viewer-video" class="viewer-video" controls playsinline hidden></video>
+            <img id="viewer-img" class="viewer-img" elementtiming="foto" crossorigin="anonymous" alt="" hidden />
+            <canvas id="viewer-grid" class="viewer-grid" hidden></canvas>
+            <video id="viewer-video" class="viewer-video" controls playsinline crossorigin="anonymous" hidden></video>
+
+            <!-- Reproductor de audio monocromo estilo Untitled (cero dependencias externas) -->
+            <div id="viewer-audio-wrap" class="audio-stage" hidden>
+              <audio id="viewer-audio" crossorigin="anonymous" preload="auto"></audio>
+              <div class="audio-deck">
+                <div class="audio-turntable" id="audio-turntable">
+                  <div class="audio-shadow" aria-hidden="true"></div>
+                  <div id="audio-vinyl" class="audio-vinyl" aria-hidden="true">
+                    <svg class="audio-vinyl-svg" viewBox="0 0 240 240">
+                      <circle cx="120" cy="120" r="116" fill="#0d0d0f" stroke="#2a2a2e" stroke-width="2" />
+                      <circle cx="120" cy="120" r="108" fill="none" stroke="#1b1b1f" stroke-width="1" />
+                      <circle cx="120" cy="120" r="100" fill="none" stroke="#18181b" stroke-width="1" />
+                      <circle cx="120" cy="120" r="92" fill="none" stroke="#1e1e22" stroke-width="1" />
+                      <circle cx="120" cy="120" r="84" fill="none" stroke="#17171a" stroke-width="1" />
+                      <circle cx="120" cy="120" r="76" fill="none" stroke="#1f1f24" stroke-width="1" />
+                      <circle cx="120" cy="120" r="68" fill="none" stroke="#18181b" stroke-width="1" />
+                      <circle cx="120" cy="120" r="60" fill="none" stroke="#222227" stroke-width="1" />
+                      <circle cx="120" cy="120" r="52" fill="none" stroke="#18181b" stroke-width="1" />
+                      <circle cx="120" cy="120" r="44" fill="#f2f2ef" stroke="#333337" stroke-width="1.5" />
+                      <circle cx="120" cy="120" r="37" fill="none" stroke="#c8c8c3" stroke-width="0.75" />
+                      <line x1="120" y1="84" x2="120" y2="91" stroke="#0b0b0c" stroke-width="1.4" />
+                    </svg>
+                    <div class="audio-vinyl-label">
+                      <span id="audio-vinyl-fmt" class="audio-vinyl-fmt">AUDIO</span>
+                      <span id="audio-vinyl-sub" class="audio-vinyl-sub mono">33⅓</span>
+                    </div>
+                    <div class="audio-spindle"></div>
+                  </div>
+                  <div class="audio-sheen" aria-hidden="true"></div>
+                  <div id="audio-tonearm" class="audio-tonearm" aria-hidden="true">
+                    <svg viewBox="0 0 90 200" width="90" height="200">
+                      <circle cx="62" cy="24" r="15" fill="var(--raise-2)" stroke="var(--line-3)" stroke-width="1.5" />
+                      <circle cx="62" cy="24" r="6" fill="var(--paper)" />
+                      <path d="M62 24 L54 134 L34 166" fill="none" stroke="var(--fg-2)" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" />
+                      <rect x="24" y="158" width="14" height="24" rx="2.5" transform="rotate(30 31 170)" fill="var(--paper)" stroke="var(--ink)" stroke-width="1" />
+                      <circle cx="25" cy="179" r="2.2" fill="var(--fg)" />
+                    </svg>
+                  </div>
+                </div>
+
+                <div class="audio-meta-head">
+                  <div id="audio-track-title" class="audio-track-title">Sin pista</div>
+                  <div id="audio-track-sub" class="audio-track-sub mono meta"></div>
+                </div>
+
+                <div id="audio-tape-wrap" class="audio-tape-wrap" title="Arrastra la forma de onda para desplazarte">
+                  <canvas id="audio-waveform" class="audio-waveform"></canvas>
+                  <div class="audio-playhead" aria-hidden="true"></div>
+                </div>
+
+                <div class="audio-time-row mono">
+                  <span id="audio-time-cur">00:00</span>
+                  <span id="audio-wave-status" class="meta"></span>
+                  <span id="audio-time-dur">00:00</span>
+                </div>
+
+                <div class="audio-controls">
+                  <button id="audio-shuffle-btn" class="ac-btn" type="button" aria-pressed="false" title="Aleatorio (S)">
+                    <svg viewBox="0 0 16 16" width="14" height="14"><path d="M2 4.5h3l6 7h3M12 9.5l2 2-2 2M2 11.5h3l1.8-2.1M9.2 6.6L11 4.5h3M12 2.5l2 2-2 2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square"/></svg>
+                  </button>
+                  <button id="audio-prev-btn" class="ac-btn" type="button" title="Anterior (←)">
+                    <svg viewBox="0 0 16 16" width="14" height="14"><path d="M4 3.5v9M12.5 3.5L6 8l6.5 4.5z" fill="currentColor"/></svg>
+                  </button>
+                  <button id="audio-play-btn" class="ac-btn ac-play" type="button" title="Reproducir / Pausar (Espacio)">
+                    <svg id="audio-ico-play" viewBox="0 0 16 16" width="16" height="16"><path d="M4.5 3l9 5-9 5z" fill="currentColor"/></svg>
+                    <svg id="audio-ico-pause" viewBox="0 0 16 16" width="16" height="16" hidden><path d="M4 3h3v10H4zM9 3h3v10H9z" fill="currentColor"/></svg>
+                  </button>
+                  <button id="audio-next-btn" class="ac-btn" type="button" title="Siguiente (→)">
+                    <svg viewBox="0 0 16 16" width="14" height="14"><path d="M12 3.5v9M3.5 3.5L10 8l-6.5 4.5z" fill="currentColor"/></svg>
+                  </button>
+                  <button id="audio-repeat-btn" class="ac-btn" type="button" aria-pressed="false" title="Repetir (R)">
+                    <svg viewBox="0 0 16 16" width="14" height="14"><path d="M3 6.5V5a2 2 0 0 1 2-2h7m0 0-2-1.8M12 3l-2 1.8M13 9.5V11a2 2 0 0 1-2 2H4m0 0 2 1.8M4 13l2-1.8" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="square"/></svg>
+                    <span id="audio-repeat-one" class="ac-sub mono" hidden>1</span>
+                  </button>
+                  <div class="ac-sep"></div>
+                  <button id="audio-speed-btn" class="ac-pill mono" type="button" title="Velocidad de reproducción">1×</button>
+                  <button id="audio-mute-btn" class="ac-btn" type="button" title="Silenciar (M)">
+                    <svg viewBox="0 0 16 16" width="14" height="14"><path d="M2.5 6h2.8L9 3v10L5.3 10H2.5zM11.5 5.8a3.2 3.2 0 0 1 0 4.4M13.3 4.1a5.6 5.6 0 0 1 0 7.8" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>
+                  </button>
+                  <input id="audio-vol-slider" class="audio-vol" type="range" min="0" max="1" step="0.02" value="1" title="Volumen" />
+                  <button id="audio-queue-btn" class="ac-pill" type="button" aria-pressed="false" title="Cola de la carpeta (L)">Cola</button>
+                </div>
+              </div>
+            </div>
+
+            <div id="viewer-hud" class="viewer-hud mono" hidden></div>
+
+            <!-- Panel lateral desplegable de cola (L) para audio y vídeo -->
+            <aside id="viewer-queue-drawer" class="viewer-queue" hidden aria-label="Cola de la carpeta">
+              <div class="vq-head">
+                <span id="viewer-queue-title" class="vq-title">Cola</span>
+                <span id="viewer-queue-count" class="badge mono">0</span>
+                <button id="viewer-queue-close" class="fb sm" type="button" title="Cerrar cola (L)">&times;</button>
+              </div>
+              <ul id="viewer-queue-list" class="vq-list"></ul>
+            </aside>
+
             <div id="viewer-cloud-notice" class="viewer-notice" hidden>
               <span class="tag tag-solid"><span class="tag-text">ONEDRIVE · SOLO NUBE</span></span>
               <p id="viewer-cloud-msg" class="meta">Este archivo está solo en la nube (CLOUD_ONLY). Navaja no lo descarga para vista previa.</p>
             </div>
           </div>
-          <footer class="viewer-foot">
-            <span id="viewer-path" class="mono meta"></span>
-            <span id="viewer-info" class="mono meta"></span>
+          <footer id="viewer-foot" class="viewer-foot">
+            <span id="viewer-path" class="viewer-path mono meta"></span>
+            <div id="viewer-tools" class="viewer-tools">
+              <div id="vt-nav-group" class="vt-group" hidden>
+                <button id="vt-prev" class="vt-btn" type="button" title="Anterior (←)">←</button>
+                <span id="vt-counter" class="mono meta vt-counter"></span>
+                <button id="vt-next" class="vt-btn" type="button" title="Siguiente (→)">→</button>
+              </div>
+              <div id="vt-photo-group" class="vt-group" hidden>
+                <button id="vt-zoom-out" class="vt-btn mono" type="button" title="Alejar (-)">−</button>
+                <span id="vt-zoom-label" class="mono meta vt-zoom">100%</span>
+                <button id="vt-zoom-in" class="vt-btn mono" type="button" title="Acercar (+)">+</button>
+                <button id="vt-fit" class="vt-btn mono" type="button" title="Ajustar (0)">0</button>
+                <button id="vt-100" class="vt-btn mono" type="button" title="Tamaño real 100% (1)">1:1</button>
+                <button id="vt-rotate" class="vt-btn" type="button" title="Rotar 90° (R)">Rotar</button>
+                <button id="vt-eyedropper" class="vt-btn" type="button" aria-pressed="false" title="Cuentagotas (C)">
+                  <span id="vt-color-swatch" class="vt-swatch" hidden></span>
+                  <span id="vt-color-label">Color</span>
+                </button>
+              </div>
+              <div id="vt-video-group" class="vt-group" hidden>
+                <button id="vt-frame-prev" class="vt-btn mono" type="button" title="Fotograma anterior (,)">,−1f</button>
+                <button id="vt-frame-next" class="vt-btn mono" type="button" title="Fotograma siguiente (.)">+1f.</button>
+                <button id="vt-vid-speed" class="vt-btn mono" type="button" title="Velocidad">1×</button>
+                <button id="vt-vid-repeat" class="vt-btn" type="button" aria-pressed="false" title="Repetir (R)">Repetir</button>
+                <button id="vt-vid-queue" class="vt-btn" type="button" aria-pressed="false" title="Cola de carpeta (L)">Cola</button>
+              </div>
+              <div id="vt-common-group" class="vt-group" hidden>
+                <button id="vt-focus" class="vt-btn" type="button" aria-pressed="false" title="Modo foco (F)">Foco</button>
+                <button id="vt-trash" class="vt-btn vt-danger" type="button" title="Enviar a Papelera (Supr)">Papelera</button>
+              </div>
+            </div>
+            <span id="viewer-info" class="viewer-info mono meta"></span>
           </footer>
         </div>
       </section>
@@ -544,7 +672,7 @@
           <header class="view-head">
             <div class="head-left">
               <h1 class="view-title">Sistema</h1>
-              <span class="badge mono" id="sys-version-badge">v0.6.0</span>
+              <span class="badge mono" id="sys-version-badge">v0.7.0</span>
             </div>
             <button id="sys-refresh-btn" class="btn" type="button">Actualizar</button>
           </header>
@@ -595,6 +723,7 @@
                 <dt>Pestañas</dt><dd class="mono">Ctrl+T nueva · Ctrl+W cerrar · Ctrl+L editar ruta</dd>
                 <dt>Buscar</dt><dd class="mono">Ctrl+F filtro local · Ctrl+Shift+F búsqueda recursiva</dd>
                 <dt>Archivos</dt><dd class="mono">Espacio vista rápida · F2 renombrar · Supr Papelera · Ctrl+C copiar</dd>
+                <dt>Visor</dt><dd class="mono">←/→ vecinos · rueda/+/-/0/1 zoom · R rotar/repetir · C color · F foco · L cola · ,/. fotograma</dd>
               </dl>
             </div>
           </div>

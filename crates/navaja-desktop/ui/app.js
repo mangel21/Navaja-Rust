@@ -44,7 +44,7 @@
     muted: false,
     viewerOnly: new URLSearchParams(location.search).get("viewer") === "1",
 
-    // Visor de foto/vídeo (descriptor versionado + ffprobe solapado)
+    // Visor de foto/audio/vídeo (descriptor versionado + ffprobe solapado + vecinos)
     viewerReqId: 0,
     viewerDesc: null,
     viewerPlan: null,
@@ -52,6 +52,58 @@
     viewerAudioBytes: null,
     viewerError: null,
     viewerFirstMarkSent: false,
+    viewerFocus: false,
+    viewerQueueOpen: false,
+    viewerSiblings: { kind: null, index: 0, items: [] },
+    viewerPreloadCache: new Map(),
+    viewerPhoto: {
+      scale: 1,
+      panX: 0,
+      panY: 0,
+      rot: 0,
+      fitMode: true,
+      panning: false,
+      panStartX: 0,
+      panStartY: 0,
+      panOriginX: 0,
+      panOriginY: 0,
+      eyedropper: false,
+      offscreen: null,
+      offscreenCtx: null,
+      offscreenSrc: null,
+      lastColor: null,
+      hoverPixel: null,
+      lastMouseX: null,
+      lastMouseY: null,
+    },
+    viewerAudio: {
+      speeds: [0.5, 0.75, 1, 1.25, 1.5, 2],
+      speedIdx: 2,
+      repeat: "off", // off | all | one
+      shuffle: false,
+      peaks: [],
+      peaksReal: false,
+      decodeAbort: null,
+      decodeCtx: null,
+      rafId: 0,
+      dragging: false,
+      dragMoved: false,
+      dragStartX: 0,
+      dragStartTime: 0,
+    },
+    viewerVideo: {
+      speeds: [0.5, 0.75, 1, 1.25, 1.5, 2],
+      speedIdx: 2,
+      repeat: false,
+      holdTimer: null,
+      holding2x: false,
+      preHoldRate: 1,
+      scrubbing: false,
+      scrubStartX: 0,
+      scrubStartY: 0,
+      scrubStartTime: 0,
+      suppressClick: false,
+    },
 
     // Arrastre temprano (deduplicado antes/después del montaje)
     uiMounted: false,
@@ -118,6 +170,60 @@
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   }
 
+  function formatClock(sec) {
+    if (!Number.isFinite(sec) || sec < 0) return "00:00";
+    const total = Math.floor(sec);
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    const pad = (x) => String(x).padStart(2, "0");
+    return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+  }
+
+  function clamp(v, lo, hi) {
+    return Math.min(hi, Math.max(lo, v));
+  }
+
+  let viewerHudTimer = null;
+  function showViewerHud(text, persist = false) {
+    const hud = $("viewer-hud");
+    if (!hud) return;
+    hud.textContent = text;
+    hud.hidden = false;
+    clearTimeout(viewerHudTimer);
+    if (!persist) {
+      viewerHudTimer = setTimeout(() => { hud.hidden = true; }, 1150);
+    }
+  }
+
+  function hideViewerHud() {
+    clearTimeout(viewerHudTimer);
+    const hud = $("viewer-hud");
+    if (hud) hud.hidden = true;
+  }
+
+  async function copyPlainText(text) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (_) {}
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return ok;
+    } catch (_) {
+      return false;
+    }
+  }
+
   function escapeHtml(text) {
     return String(text ?? "")
       .replace(/&/g, "&amp;")
@@ -153,6 +259,9 @@
     });
     if (invoke) {
       invoke("set_window_theme", { theme: valid }).catch(() => {});
+    }
+    if (state.view === "viewer" && state.viewerDesc?.kind === "audio") {
+      requestAnimationFrame(drawAudioWaveform);
     }
   }
 
@@ -717,7 +826,750 @@
     }
   }
 
-  // ========= VISOR INTEGRADO (FOTO / VIDEO CON DESCRIPTOR VERSIONADO Y FFPROBE SOLAPADO) =========
+  // ========= VISOR INTEGRADO (FOTO NIVEL ZEIGER / AUDIO ESTILO UNTITLED / VIDEO MEJORADO) =========
+  function stopAudioRaf() {
+    if (state.viewerAudio.rafId) {
+      cancelAnimationFrame(state.viewerAudio.rafId);
+      state.viewerAudio.rafId = 0;
+    }
+  }
+
+  function setViewerFocus(on) {
+    state.viewerFocus = !!on;
+    $("view-viewer").classList.toggle("viewer-focus", state.viewerFocus);
+    $("vt-focus").setAttribute("aria-pressed", state.viewerFocus ? "true" : "false");
+    if (state.viewerDesc?.kind === "image") {
+      requestAnimationFrame(() => {
+        if (state.viewerPhoto.fitMode) resetPhotoTransform(false);
+        else applyPhotoTransform();
+      });
+    } else if (state.viewerDesc?.kind === "audio") {
+      requestAnimationFrame(drawAudioWaveform);
+    }
+  }
+
+  function updateViewerToolbar() {
+    const desc = state.viewerDesc;
+    const kind = desc && !desc.cloud_only ? desc.kind : null;
+    const sibs = state.viewerSiblings;
+    const hasSibs = sibs.items.length > 1;
+    $("vt-nav-group").hidden = !kind || sibs.items.length === 0;
+    $("vt-prev").disabled = !hasSibs;
+    $("vt-next").disabled = !hasSibs;
+    $("vt-counter").textContent = sibs.items.length
+      ? `${sibs.index + 1} / ${sibs.items.length}`
+      : "";
+    $("vt-photo-group").hidden = kind !== "image";
+    $("vt-video-group").hidden = kind !== "video";
+    $("vt-common-group").hidden = !desc;
+    $("vt-focus").setAttribute("aria-pressed", state.viewerFocus ? "true" : "false");
+    $("vt-eyedropper").setAttribute("aria-pressed", state.viewerPhoto.eyedropper ? "true" : "false");
+    $("vt-vid-queue").setAttribute("aria-pressed", state.viewerQueueOpen ? "true" : "false");
+    $("audio-queue-btn").setAttribute("aria-pressed", state.viewerQueueOpen ? "true" : "false");
+    $("vt-vid-repeat").setAttribute("aria-pressed", state.viewerVideo.repeat ? "true" : "false");
+    const vs = state.viewerVideo.speeds[state.viewerVideo.speedIdx];
+    $("vt-vid-speed").textContent = `${String(vs).replace(".", ",")}×`;
+  }
+
+  function renderViewerQueue() {
+    const drawer = $("viewer-queue-drawer");
+    const list = $("viewer-queue-list");
+    const sibs = state.viewerSiblings;
+    const kind = state.viewerDesc?.kind;
+    if (!kind || (kind !== "audio" && kind !== "video")) {
+      drawer.hidden = true;
+      return;
+    }
+    drawer.hidden = !state.viewerQueueOpen;
+    $("viewer-queue-title").textContent = kind === "audio" ? "Cola de audio" : "Cola de vídeo";
+    $("viewer-queue-count").textContent = String(sibs.items.length);
+    if (!state.viewerQueueOpen) return;
+    list.innerHTML = sibs.items
+      .map((item, idx) => {
+        const active = idx === sibs.index ? " active" : "";
+        return `<li><button class="vq-item${active}" data-vq-idx="${idx}" type="button" title="${escapeHtml(item.path)}"><span class="vq-idx mono">${idx + 1}</span><span class="vq-name">${escapeHtml(item.name)}</span></button></li>`;
+      })
+      .join("");
+    const activeBtn = list.querySelector(".vq-item.active");
+    if (activeBtn) activeBtn.scrollIntoView({ block: "nearest" });
+  }
+
+  function toggleViewerQueue(force = null) {
+    const kind = state.viewerDesc?.kind;
+    if (kind !== "audio" && kind !== "video") return;
+    state.viewerQueueOpen = force == null ? !state.viewerQueueOpen : !!force;
+    updateViewerToolbar();
+    renderViewerQueue();
+  }
+
+  function preloadImageNeighbors() {
+    const sibs = state.viewerSiblings;
+    if (sibs.kind !== "image" || !sibs.items.length) return;
+    const cache = state.viewerPreloadCache;
+    let missingNearbyUrl = false;
+    const offsets = [-1, 1, -2, 2, -3, 3, -4, 4];
+    for (const off of offsets) {
+      const idx = sibs.index + off;
+      if (idx < 0 || idx >= sibs.items.length) continue;
+      const item = sibs.items[idx];
+      if (!item.media_url) {
+        missingNearbyUrl = true;
+        continue;
+      }
+      if (!cache.has(item.media_url)) {
+        const pre = new Image();
+        pre.crossOrigin = "anonymous";
+        pre.decoding = "async";
+        pre.src = item.media_url;
+        cache.set(item.media_url, pre);
+        if (cache.size > 16) {
+          const oldest = cache.keys().next().value;
+          cache.delete(oldest);
+        }
+      }
+    }
+    if (missingNearbyUrl && state.viewerDesc?.path && invoke) {
+      const reqId = state.viewerReqId;
+      invoke("list_media_siblings", { path: state.viewerDesc.path, kind: "image" })
+        .then((res) => {
+          if (state.viewerReqId !== reqId) return;
+          state.viewerSiblings = { kind: "image", index: res.index, items: res.items };
+          updateViewerToolbar();
+          for (const off of offsets) {
+            const idx = res.index + off;
+            const url = res.items[idx]?.media_url;
+            if (url && !cache.has(url)) {
+              const pre = new Image();
+              pre.crossOrigin = "anonymous";
+              pre.decoding = "async";
+              pre.src = url;
+              cache.set(url, pre);
+              if (cache.size > 16) {
+                const oldest = cache.keys().next().value;
+                cache.delete(oldest);
+              }
+            }
+          }
+        })
+        .catch(() => {});
+    }
+  }
+
+  function loadViewerSiblings(desc, reqId) {
+    if (!invoke || !desc || desc.cloud_only || !["image", "audio", "video"].includes(desc.kind)) {
+      state.viewerSiblings = { kind: null, index: 0, items: [] };
+      updateViewerToolbar();
+      renderViewerQueue();
+      return;
+    }
+    const prev = state.viewerSiblings;
+    if (prev.kind === desc.kind && prev.items.length) {
+      const hit = prev.items.findIndex((it) => it.path.toLowerCase() === desc.path.toLowerCase());
+      if (hit >= 0) {
+        prev.index = hit;
+        if (desc.media_url) prev.items[hit].media_url = desc.media_url;
+        updateViewerToolbar();
+        renderViewerQueue();
+        if (desc.kind === "image") preloadImageNeighbors();
+        if (desc.kind === "audio") updateAudioTrackMeta();
+        return;
+      }
+    }
+    invoke("list_media_siblings", { path: desc.path, kind: desc.kind })
+      .then((res) => {
+        if (state.viewerReqId !== reqId) return;
+        state.viewerSiblings = { kind: desc.kind, index: res.index, items: res.items };
+        updateViewerToolbar();
+        renderViewerQueue();
+        if (desc.kind === "image") preloadImageNeighbors();
+        if (desc.kind === "audio") updateAudioTrackMeta();
+      })
+      .catch(() => {});
+  }
+
+  async function navigateViewerSibling(delta, opts = {}) {
+    const sibs = state.viewerSiblings;
+    if (!sibs.items.length) return;
+    const len = sibs.items.length;
+    if (len <= 1) {
+      if (opts.fromEnded && state.viewerDesc?.kind === "audio" && state.viewerAudio.repeat !== "off") {
+        const aud = $("viewer-audio");
+        aud.currentTime = 0;
+        aud.play().catch(() => {});
+      }
+      return;
+    }
+    let nextIdx;
+    if (state.viewerDesc?.kind === "audio" && state.viewerAudio.shuffle && delta > 0) {
+      do {
+        nextIdx = Math.floor(Math.random() * len);
+      } while (nextIdx === sibs.index);
+    } else {
+      const raw = sibs.index + delta;
+      if (raw < 0 || raw >= len) {
+        if (opts.wrap || (state.viewerDesc?.kind === "audio" && state.viewerAudio.repeat === "all")) {
+          nextIdx = ((raw % len) + len) % len;
+        } else {
+          showViewerHud(raw < 0 ? "Primer elemento" : "Último elemento");
+          return;
+        }
+      } else {
+        nextIdx = raw;
+      }
+    }
+    sibs.index = nextIdx;
+    const target = sibs.items[nextIdx];
+    if (!target) return;
+    try {
+      await openInViewer(target.path);
+    } catch (err) {
+      showToast(String(err), "err");
+    }
+  }
+
+  async function trashCurrentViewerItem() {
+    const desc = state.viewerDesc;
+    if (!desc || !invoke) return;
+    try {
+      await invoke("trash_files", { paths: [desc.path] });
+      showToast(`«${desc.name}» enviado a la Papelera`, "ok");
+      const sibs = state.viewerSiblings;
+      const idx = sibs.items.findIndex((it) => it.path.toLowerCase() === desc.path.toLowerCase());
+      if (idx >= 0) sibs.items.splice(idx, 1);
+      if (sibs.items.length > 0) {
+        const nextIdx = Math.min(idx >= 0 ? idx : sibs.index, sibs.items.length - 1);
+        sibs.index = nextIdx;
+        await openInViewer(sibs.items[nextIdx].path);
+      } else {
+        const imgEl = $("viewer-img");
+        const vidEl = $("viewer-video");
+        const audEl = $("viewer-audio");
+        vidEl.pause();
+        vidEl.removeAttribute("src");
+        audEl.pause();
+        audEl.removeAttribute("src");
+        stopAudioRaf();
+        imgEl.hidden = true;
+        vidEl.hidden = true;
+        $("viewer-audio-wrap").hidden = true;
+        $("viewer-grid").hidden = true;
+        state.viewerDesc = null;
+        $("viewer-path").textContent = "";
+        $("viewer-info").textContent = "Carpeta sin más archivos de este tipo";
+        updateTopbar();
+        updateViewerToolbar();
+        renderViewerQueue();
+      }
+    } catch (err) {
+      showToast(String(err), "err");
+    }
+  }
+
+  // ----- Visor de fotos nivel Zeiger (zoom hacia cursor 128×, rejilla >=12×, pan, cuentagotas C, rotar R) -----
+  function resetPhotoTransform(fillViewport = false) {
+    const imgEl = $("viewer-img");
+    const stage = $("viewer-stage");
+    const p = state.viewerPhoto;
+    const nw = imgEl.naturalWidth;
+    const nh = imgEl.naturalHeight;
+    if (!nw || !nh) return;
+    const rect = stage.getBoundingClientRect();
+    const sw = Math.max(rect.width, 1);
+    const sh = Math.max(rect.height, 1);
+    const rw = p.rot % 180 === 0 ? nw : nh;
+    const rh = p.rot % 180 === 0 ? nh : nw;
+    const rawFit = Math.min(sw / rw, sh / rh);
+    p.scale = clamp(fillViewport ? rawFit : Math.min(1, rawFit), 0.02, 128);
+    p.panX = 0;
+    p.panY = 0;
+    p.fitMode = true;
+    applyPhotoTransform();
+  }
+
+  function applyPhotoTransform() {
+    const imgEl = $("viewer-img");
+    const stage = $("viewer-stage");
+    const p = state.viewerPhoto;
+    const nw = imgEl.naturalWidth;
+    const nh = imgEl.naturalHeight;
+    if (!nw || !nh || imgEl.hidden) return;
+    imgEl.classList.add("transformed");
+    imgEl.classList.toggle("pixelated", p.scale >= 12);
+    imgEl.style.width = `${nw}px`;
+    imgEl.style.height = `${nh}px`;
+    imgEl.style.transform = `translate(calc(-50% + ${p.panX}px), calc(-50% + ${p.panY}px)) scale(${p.scale}) rotate(${p.rot}deg)`;
+
+    stage.classList.toggle("eyedropper-active", p.eyedropper);
+    stage.classList.toggle("panning", p.panning);
+    stage.classList.toggle("pan-ready", !p.eyedropper && !p.panning);
+
+    const pct = p.scale >= 10 ? `${Math.round(p.scale * 100)}%` : `${Math.round(p.scale * 100)}%`;
+    $("vt-zoom-label").textContent = pct;
+    if (state.viewerDesc) {
+      const rotTxt = p.rot ? ` · ${p.rot}°` : "";
+      $("viewer-info").textContent = `${nw}×${nh} · ${pct}${rotTxt} · ${formatBytes(state.viewerDesc.size)}`;
+    }
+    drawPixelGrid();
+  }
+
+  function zoomPhotoAt(newScale, clientX = null, clientY = null) {
+    const stage = $("viewer-stage");
+    const p = state.viewerPhoto;
+    const next = clamp(newScale, 0.02, 128);
+    const rect = stage.getBoundingClientRect();
+    const cx = rect.width / 2;
+    const cy = rect.height / 2;
+    const mx = clientX == null ? cx : clientX - rect.left;
+    const my = clientY == null ? cy : clientY - rect.top;
+    const ratio = next / (p.scale || 1);
+    p.panX = mx - cx - (mx - cx - p.panX) * ratio;
+    p.panY = my - cy - (my - cy - p.panY) * ratio;
+    p.scale = next;
+    p.fitMode = false;
+    applyPhotoTransform();
+  }
+
+  function screenToImagePixel(clientX, clientY) {
+    const imgEl = $("viewer-img");
+    const stage = $("viewer-stage");
+    const p = state.viewerPhoto;
+    const nw = imgEl.naturalWidth;
+    const nh = imgEl.naturalHeight;
+    if (!nw || !nh || imgEl.hidden) return null;
+    const rect = stage.getBoundingClientRect();
+    const cx = rect.width / 2;
+    const cy = rect.height / 2;
+    const mx = clientX - rect.left;
+    const my = clientY - rect.top;
+    const rx = (mx - cx - p.panX) / p.scale;
+    const ry = (my - cy - p.panY) / p.scale;
+    let dx, dy;
+    if (p.rot === 90) { dx = ry; dy = -rx; }
+    else if (p.rot === 180) { dx = -rx; dy = -ry; }
+    else if (p.rot === 270) { dx = -ry; dy = rx; }
+    else { dx = rx; dy = ry; }
+    const ix = dx + nw / 2;
+    const iy = dy + nh / 2;
+    const px = Math.floor(ix);
+    const py = Math.floor(iy);
+    if (px < 0 || py < 0 || px >= nw || py >= nh) return null;
+    return { px, py };
+  }
+
+  function drawPixelGrid() {
+    const canvas = $("viewer-grid");
+    const imgEl = $("viewer-img");
+    const stage = $("viewer-stage");
+    const p = state.viewerPhoto;
+    if (state.viewerDesc?.kind !== "image" || imgEl.hidden || p.scale < 12) {
+      canvas.hidden = true;
+      return;
+    }
+    const nw = imgEl.naturalWidth;
+    const nh = imgEl.naturalHeight;
+    if (!nw || !nh) { canvas.hidden = true; return; }
+    canvas.hidden = false;
+    const rect = stage.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    const cw = Math.max(1, Math.round(rect.width * dpr));
+    const ch = Math.max(1, Math.round(rect.height * dpr));
+    if (canvas.width !== cw || canvas.height !== ch) {
+      canvas.width = cw;
+      canvas.height = ch;
+    }
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, cw, ch);
+
+    const rw = p.rot % 180 === 0 ? nw : nh;
+    const rh = p.rot % 180 === 0 ? nh : nw;
+    const cx = rect.width / 2;
+    const cy = rect.height / 2;
+    const left = cx + p.panX - (rw / 2) * p.scale;
+    const top = cy + p.panY - (rh / 2) * p.scale;
+    const right = left + rw * p.scale;
+    const bottom = top + rh * p.scale;
+
+    const cStart = Math.max(0, Math.ceil((0 - left) / p.scale));
+    const cEnd = Math.min(rw, Math.floor((rect.width - left) / p.scale));
+    const rStart = Math.max(0, Math.ceil((0 - top) / p.scale));
+    const rEnd = Math.min(rh, Math.floor((rect.height - top) / p.scale));
+
+    const y0 = Math.max(0, Math.round(top * dpr));
+    const y1 = Math.min(ch, Math.round(bottom * dpr));
+    const x0 = Math.max(0, Math.round(left * dpr));
+    const x1 = Math.min(cw, Math.round(right * dpr));
+
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = "rgba(130, 130, 136, 0.34)";
+    ctx.beginPath();
+    for (let c = cStart; c <= cEnd; c++) {
+      const gx = Math.round((left + c * p.scale) * dpr) + 0.5;
+      ctx.moveTo(gx, y0);
+      ctx.lineTo(gx, y1);
+    }
+    for (let r = rStart; r <= rEnd; r++) {
+      const gy = Math.round((top + r * p.scale) * dpr) + 0.5;
+      ctx.moveTo(x0, gy);
+      ctx.lineTo(x1, gy);
+    }
+    ctx.stroke();
+
+    if (p.eyedropper && p.hoverPixel) {
+      const { px, py } = p.hoverPixel;
+      let col, row;
+      if (p.rot === 90) { col = nh - 1 - py; row = px; }
+      else if (p.rot === 180) { col = nw - 1 - px; row = nh - 1 - py; }
+      else if (p.rot === 270) { col = py; row = nw - 1 - px; }
+      else { col = px; row = py; }
+      const hx = Math.round((left + col * p.scale) * dpr) + 0.5;
+      const hy = Math.round((top + row * p.scale) * dpr) + 0.5;
+      const hs = Math.round(p.scale * dpr);
+      ctx.strokeStyle = "#f2f2ef";
+      ctx.lineWidth = Math.max(1.5, dpr);
+      ctx.strokeRect(hx, hy, hs, hs);
+    }
+  }
+
+  function ensurePhotoOffscreen() {
+    const imgEl = $("viewer-img");
+    const p = state.viewerPhoto;
+    if (!imgEl.naturalWidth || !imgEl.naturalHeight) return null;
+    if (p.offscreen && p.offscreenSrc === imgEl.src) return p.offscreenCtx;
+    const c = document.createElement("canvas");
+    c.width = imgEl.naturalWidth;
+    c.height = imgEl.naturalHeight;
+    const ctx = c.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(imgEl, 0, 0, c.width, c.height);
+    p.offscreen = c;
+    p.offscreenCtx = ctx;
+    p.offscreenSrc = imgEl.src;
+    return ctx;
+  }
+
+  function samplePhotoPixel(px, py) {
+    try {
+      const ctx = ensurePhotoOffscreen();
+      if (!ctx) return null;
+      const data = ctx.getImageData(px, py, 1, 1).data;
+      const toHex = (n) => n.toString(16).padStart(2, "0").toUpperCase();
+      const hex = `#${toHex(data[0])}${toHex(data[1])}${toHex(data[2])}`;
+      state.viewerPhoto.lastColor = hex;
+      const sw = $("vt-color-swatch");
+      sw.style.background = hex;
+      sw.hidden = false;
+      $("vt-color-label").textContent = hex;
+      return { hex, r: data[0], g: data[1], b: data[2], px, py };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function pickAndCopyColorAt(clientX, clientY) {
+    const hit = screenToImagePixel(clientX, clientY);
+    if (!hit) return null;
+    const res = samplePhotoPixel(hit.px, hit.py);
+    if (!res) return null;
+    await copyPlainText(res.hex);
+    showViewerHud(`${res.hex} · (${res.px}, ${res.py}) copiado`);
+    showToast(`Color ${res.hex} copiado al portapapeles`, "ok");
+    return res;
+  }
+
+  async function toggleEyedropper(fromKey = false) {
+    if (state.viewerDesc?.kind !== "image") return;
+    const p = state.viewerPhoto;
+    p.eyedropper = !p.eyedropper;
+    updateViewerToolbar();
+    applyPhotoTransform();
+    if (p.eyedropper && fromKey && p.lastMouseX != null && p.lastMouseY != null) {
+      await pickAndCopyColorAt(p.lastMouseX, p.lastMouseY);
+    } else if (p.eyedropper) {
+      showViewerHud("Cuentagotas activo · clic para copiar #RRGGBB");
+    } else {
+      p.hoverPixel = null;
+      drawPixelGrid();
+    }
+  }
+
+  function rotatePhotoView() {
+    if (state.viewerDesc?.kind !== "image") return;
+    state.viewerPhoto.rot = (state.viewerPhoto.rot + 90) % 360;
+    resetPhotoTransform(false);
+    showViewerHud(`Rotación ${state.viewerPhoto.rot}°`);
+  }
+
+  // ----- Reproductor de audio nativo estilo Untitled -----
+  function generateFallbackWaveform(seedStr, barCount = 320) {
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < seedStr.length; i++) {
+      h ^= seedStr.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    const nextRand = () => {
+      h = (h + 0x6D2B79F5) >>> 0;
+      let t = Math.imul(h ^ (h >>> 15), 1 | h);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const raw = new Float32Array(barCount);
+    for (let i = 0; i < barCount; i++) {
+      const pos = i / barCount;
+      const env = Math.sin(Math.min(1, pos * 10) * Math.PI * 0.5)
+        * Math.sin(Math.min(1, (1 - pos) * 10) * Math.PI * 0.5);
+      const wave = 0.45 + 0.35 * Math.sin(pos * Math.PI * 7 + (h % 7)) * Math.cos(pos * Math.PI * 19);
+      raw[i] = clamp((0.18 + 0.72 * nextRand() * (0.65 + 0.35 * wave)) * (0.35 + 0.65 * env), 0.08, 0.96);
+    }
+    const smooth = new Array(barCount);
+    for (let i = 0; i < barCount; i++) {
+      const a = raw[Math.max(0, i - 1)];
+      const b = raw[i];
+      const c = raw[Math.min(barCount - 1, i + 1)];
+      smooth[i] = a * 0.22 + b * 0.56 + c * 0.22;
+    }
+    return smooth;
+  }
+
+  async function decodeRealWaveform(desc, reqId) {
+    const a = state.viewerAudio;
+    if (a.decodeAbort) {
+      a.decodeAbort.abort();
+      a.decodeAbort = null;
+    }
+    a.peaks = generateFallbackWaveform(`${desc.name}|${desc.size}`, 320);
+    a.peaksReal = false;
+    $("audio-wave-status").textContent = desc.size > 25 * 1024 * 1024 ? "Onda estimada (>25 MB)" : "";
+    drawAudioWaveform();
+
+    if (!desc.media_url || desc.size > 25 * 1024 * 1024) return;
+    const ctrl = new AbortController();
+    a.decodeAbort = ctrl;
+    try {
+      const resp = await fetch(desc.media_url, { signal: ctrl.signal });
+      if (!resp.ok) return;
+      const buf = await resp.arrayBuffer();
+      if (state.viewerReqId !== reqId || ctrl.signal.aborted) return;
+      if (buf.byteLength === 0 || buf.byteLength > 25 * 1024 * 1024) return;
+
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      if (!a.decodeCtx) a.decodeCtx = new AudioCtx();
+      const decoded = await a.decodeCtx.decodeAudioData(buf.slice(0));
+      if (state.viewerReqId !== reqId || ctrl.signal.aborted) return;
+
+      const channels = decoded.numberOfChannels;
+      const len = decoded.length;
+      if (!channels || !len) return;
+      const barCount = clamp(Math.round(decoded.duration * 12), 180, 640);
+      const block = Math.max(1, Math.floor(len / barCount));
+      const ch0 = decoded.getChannelData(0);
+      const ch1 = channels > 1 ? decoded.getChannelData(1) : null;
+      const stride = Math.max(1, Math.floor(block / 64));
+      const peaks = new Array(barCount);
+      let maxVal = 0.001;
+      for (let i = 0; i < barCount; i++) {
+        const start = i * block;
+        const end = Math.min(len, start + block);
+        let peak = 0;
+        for (let s = start; s < end; s += stride) {
+          let v = Math.abs(ch0[s]);
+          if (ch1) v = Math.max(v, Math.abs(ch1[s]));
+          if (v > peak) peak = v;
+        }
+        peaks[i] = peak;
+        if (peak > maxVal) maxVal = peak;
+      }
+      for (let i = 0; i < barCount; i++) {
+        peaks[i] = clamp((peaks[i] / maxVal) * 0.94, 0.06, 0.98);
+      }
+      a.peaks = peaks;
+      a.peaksReal = true;
+      $("audio-wave-status").textContent = `${decoded.sampleRate / 1000} kHz · ${channels === 1 ? "Mono" : "Estéreo"}`;
+      drawAudioWaveform();
+    } catch (_) {
+      // Fallback determinista ya está dibujado.
+    }
+  }
+
+  function audioTapeMetrics() {
+    const a = state.viewerAudio;
+    const barStep = 4;
+    const totalW = Math.max(1, a.peaks.length * barStep);
+    return { barStep, totalW };
+  }
+
+  function drawAudioWaveform() {
+    const wrap = $("viewer-audio-wrap");
+    const canvas = $("audio-waveform");
+    if (!wrap || wrap.hidden || !canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width < 4 || rect.height < 4) return;
+    const dpr = window.devicePixelRatio || 1;
+    const cw = Math.round(rect.width * dpr);
+    const ch = Math.round(rect.height * dpr);
+    if (canvas.width !== cw || canvas.height !== ch) {
+      canvas.width = cw;
+      canvas.height = ch;
+    }
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const w = rect.width;
+    const h = rect.height;
+    ctx.clearRect(0, 0, w, h);
+
+    const styles = getComputedStyle(document.documentElement);
+    const colPlayed = styles.getPropertyValue("--paper").trim() || "#f2f2ef";
+    const colRest = styles.getPropertyValue("--line-3").trim() || "#4a4a4f";
+    const colLine = styles.getPropertyValue("--line").trim() || "#222225";
+
+    const midX = w / 2;
+    const midY = h / 2;
+    ctx.fillStyle = colLine;
+    ctx.fillRect(0, Math.round(midY), w, 1);
+
+    const aud = $("viewer-audio");
+    const dur = Number.isFinite(aud.duration) && aud.duration > 0 ? aud.duration : 0;
+    const cur = aud.currentTime || 0;
+    const progress = dur > 0 ? clamp(cur / dur, 0, 1) : 0;
+
+    const peaks = state.viewerAudio.peaks;
+    const { barStep, totalW } = audioTapeMetrics();
+    const barW = 2;
+    const tapeStart = midX - progress * totalW;
+    const maxBarH = h - 18;
+
+    const first = Math.max(0, Math.floor((-tapeStart - barStep) / barStep));
+    const last = Math.min(peaks.length - 1, Math.ceil((w - tapeStart + barStep) / barStep));
+
+    for (let i = first; i <= last; i++) {
+      const x = tapeStart + i * barStep;
+      const amp = peaks[i] || 0.1;
+      const bh = Math.max(3, amp * maxBarH);
+      ctx.fillStyle = x <= midX ? colPlayed : colRest;
+      ctx.fillRect(Math.round(x), Math.round(midY - bh / 2), barW, Math.round(bh));
+    }
+  }
+
+  function updateAudioTrackMeta() {
+    const desc = state.viewerDesc;
+    if (!desc || desc.kind !== "audio") return;
+    const stem = desc.name.replace(/\.[^.]+$/, "");
+    const folder = desc.path.split(/[\\/]/).slice(-2, -1)[0] || "";
+    const sibs = state.viewerSiblings;
+    const idxTxt = sibs.items.length > 1 ? ` · ${sibs.index + 1}/${sibs.items.length}` : "";
+    $("audio-track-title").textContent = stem || desc.name;
+    $("audio-track-sub").textContent = `${(desc.ext || "AUDIO").toUpperCase()} · ${formatBytes(desc.size)}${folder ? ` · ${folder}` : ""}${idxTxt}`;
+    $("audio-vinyl-fmt").textContent = (desc.ext || "AUDIO").toUpperCase();
+  }
+
+  function updateAudioUi() {
+    const aud = $("viewer-audio");
+    const playing = !aud.paused && !aud.ended;
+    const dur = Number.isFinite(aud.duration) && aud.duration > 0 ? aud.duration : 0;
+    const cur = aud.currentTime || 0;
+    const progress = dur > 0 ? clamp(cur / dur, 0, 1) : 0;
+
+    // Rotación acoplada directamente a audio.currentTime (33 1/3 RPM = 200°/s), sombra fija
+    const deg = (cur * 200) % 360;
+    $("audio-vinyl").style.transform = `rotate(${deg.toFixed(2)}deg)`;
+
+    const arm = $("audio-tonearm");
+    arm.classList.toggle("playing", playing);
+    arm.style.transform = playing
+      ? `rotate(${(2 + progress * 12).toFixed(2)}deg)`
+      : "rotate(-22deg)";
+
+    $("audio-ico-play").hidden = playing;
+    $("audio-ico-pause").hidden = !playing;
+    $("audio-time-cur").textContent = formatClock(cur);
+    $("audio-time-dur").textContent = dur > 0 ? formatClock(dur) : "00:00";
+
+    const sp = state.viewerAudio.speeds[state.viewerAudio.speedIdx];
+    $("audio-speed-btn").textContent = `${String(sp).replace(".", ",")}×`;
+    $("audio-shuffle-btn").setAttribute("aria-pressed", state.viewerAudio.shuffle ? "true" : "false");
+    $("audio-repeat-btn").setAttribute("aria-pressed", state.viewerAudio.repeat !== "off" ? "true" : "false");
+    $("audio-repeat-one").hidden = state.viewerAudio.repeat !== "one";
+
+    drawAudioWaveform();
+    updateMediaSessionPosition(aud);
+  }
+
+  function startAudioRaf() {
+    if (state.viewerAudio.rafId) return;
+    const tick = () => {
+      state.viewerAudio.rafId = 0;
+      const aud = $("viewer-audio");
+      if (state.view !== "viewer" || state.viewerDesc?.kind !== "audio") return;
+      updateAudioUi();
+      if (!aud.paused && !aud.ended) {
+        state.viewerAudio.rafId = requestAnimationFrame(tick);
+      }
+    };
+    state.viewerAudio.rafId = requestAnimationFrame(tick);
+  }
+
+  function setupMediaSession(desc, mediaEl) {
+    if (!("mediaSession" in navigator) || !desc) return;
+    try {
+      const stem = desc.name.replace(/\.[^.]+$/, "");
+      const folder = desc.path.split(/[\\/]/).slice(-2, -1)[0] || "Navaja";
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: stem || desc.name,
+        artist: folder,
+        album: (desc.ext || desc.kind || "Navaja").toUpperCase(),
+      });
+      const safe = (action, fn) => {
+        try { navigator.mediaSession.setActionHandler(action, fn); } catch (_) {}
+      };
+      safe("play", () => mediaEl.play().catch(() => {}));
+      safe("pause", () => mediaEl.pause());
+      safe("stop", () => { mediaEl.pause(); mediaEl.currentTime = 0; });
+      safe("previoustrack", () => navigateViewerSibling(-1, { wrap: true }));
+      safe("nexttrack", () => navigateViewerSibling(1, { wrap: true }));
+      safe("seekbackward", (d) => {
+        mediaEl.currentTime = Math.max(0, (mediaEl.currentTime || 0) - (d?.seekOffset || 5));
+      });
+      safe("seekforward", (d) => {
+        const dur = Number.isFinite(mediaEl.duration) ? mediaEl.duration : Infinity;
+        mediaEl.currentTime = Math.min(dur, (mediaEl.currentTime || 0) + (d?.seekOffset || 5));
+      });
+      safe("seekto", (d) => {
+        if (d && Number.isFinite(d.seekTime)) {
+          mediaEl.currentTime = clamp(d.seekTime, 0, mediaEl.duration || Infinity);
+        }
+      });
+      navigator.mediaSession.playbackState = mediaEl.paused ? "paused" : "playing";
+    } catch (_) {}
+  }
+
+  function updateMediaSessionPosition(mediaEl) {
+    if (!("mediaSession" in navigator)) return;
+    try {
+      navigator.mediaSession.playbackState = mediaEl.paused ? "paused" : "playing";
+      if (
+        typeof navigator.mediaSession.setPositionState === "function"
+        && Number.isFinite(mediaEl.duration)
+        && mediaEl.duration > 0
+      ) {
+        navigator.mediaSession.setPositionState({
+          duration: mediaEl.duration,
+          playbackRate: mediaEl.playbackRate || 1,
+          position: clamp(mediaEl.currentTime || 0, 0, mediaEl.duration),
+        });
+      }
+    } catch (_) {}
+  }
+
+  function stepVideoFrame(dir) {
+    const vidEl = $("viewer-video");
+    if (state.viewerDesc?.kind !== "video" || vidEl.hidden) return;
+    vidEl.pause();
+    const fps = state.viewerPlan?.fps > 1 ? state.viewerPlan.fps : 30;
+    const step = 1 / fps;
+    const dur = Number.isFinite(vidEl.duration) ? vidEl.duration : Infinity;
+    vidEl.currentTime = clamp((vidEl.currentTime || 0) + dir * step, 0, dur);
+    showViewerHud(`${dir > 0 ? "+1" : "−1"} fotograma · ${formatClock(vidEl.currentTime)}`);
+  }
+
   function verifyVideoFrameAndMark(videoEl, reqId, desc, onReady = null) {
     const checkFrame = () => {
       if (state.viewerReqId !== reqId) return;
@@ -762,16 +1614,50 @@
     state.viewerAudioBytes = null;
     state.viewerError = null;
     state.viewerFirstMarkSent = false;
+    hideViewerHud();
 
     const imgEl = $("viewer-img");
+    const gridEl = $("viewer-grid");
     const vidEl = $("viewer-video");
+    const audWrap = $("viewer-audio-wrap");
+    const audEl = $("viewer-audio");
     const cloudEl = $("viewer-cloud-notice");
+
+    // Pausa mutua y limpieza limpia del medio previo
+    stopAudioRaf();
+    if (state.viewerAudio.decodeAbort) {
+      state.viewerAudio.decodeAbort.abort();
+      state.viewerAudio.decodeAbort = null;
+    }
     vidEl.pause();
     vidEl.removeAttribute("src");
     vidEl.load();
+    audEl.pause();
+    audEl.removeAttribute("src");
+    audEl.load();
+
     imgEl.hidden = true;
+    imgEl.classList.remove("transformed", "pixelated");
+    imgEl.style.width = "";
+    imgEl.style.height = "";
+    imgEl.style.transform = "";
+    gridEl.hidden = true;
     vidEl.hidden = true;
+    audWrap.hidden = true;
     cloudEl.hidden = true;
+
+    const p = state.viewerPhoto;
+    p.scale = 1;
+    p.panX = 0;
+    p.panY = 0;
+    p.rot = 0;
+    p.fitMode = true;
+    p.panning = false;
+    p.hoverPixel = null;
+    p.offscreen = null;
+    p.offscreenCtx = null;
+    p.offscreenSrc = null;
+    $("viewer-stage").classList.remove("pan-ready", "panning", "eyedropper-active");
 
     let desc = typeof pathOrDescriptor === "string"
       ? await invoke("open_media_descriptor", { path: pathOrDescriptor })
@@ -782,6 +1668,11 @@
     $("viewer-path").textContent = desc.path;
     $("viewer-info").textContent = `${formatBytes(desc.size)} · v:${desc.size}:${desc.mtime_ms}`;
     setView("viewer");
+    if (desc.kind !== "audio" && desc.kind !== "video") {
+      state.viewerQueueOpen = false;
+    }
+    updateViewerToolbar();
+    renderViewerQueue();
 
     if (desc.cloud_only) {
       cloudEl.hidden = false;
@@ -793,10 +1684,11 @@
     if (desc.kind === "image" && desc.media_url) {
       imgEl.hidden = false;
       imgEl.src = desc.media_url;
+      loadViewerSiblings(desc, reqId);
       try {
         await imgEl.decode();
         if (state.viewerReqId !== reqId) return desc;
-        $("viewer-info").textContent = `${imgEl.naturalWidth}×${imgEl.naturalHeight} · ${formatBytes(desc.size)}`;
+        resetPhotoTransform(false);
         await painted();
         if (state.viewerReqId !== reqId) return desc;
         state.viewerFrameVerified = imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0;
@@ -811,12 +1703,68 @@
       return desc;
     }
 
+    if (desc.kind === "audio" && desc.media_url) {
+      audWrap.hidden = false;
+      audEl.muted = state.muted;
+      audEl.volume = Number($("audio-vol-slider").value) || 1;
+      audEl.playbackRate = state.viewerAudio.speeds[state.viewerAudio.speedIdx];
+      audEl.src = desc.media_url;
+      updateAudioTrackMeta();
+      updateAudioUi();
+      loadViewerSiblings(desc, reqId);
+      decodeRealWaveform(desc, reqId);
+      setupMediaSession(desc, audEl);
+
+      let resolveReady = null;
+      const readyPromise = initial
+        ? new Promise((resolve) => {
+            let done = false;
+            resolveReady = () => { if (!done) { done = true; resolve(); } };
+            setTimeout(resolveReady, 2000);
+          })
+        : null;
+
+      const onAudioReady = async () => {
+        if (state.viewerReqId !== reqId) return;
+        state.viewerFrameVerified = true;
+        updateAudioUi();
+        const durTxt = Number.isFinite(audEl.duration) ? ` · ${formatClock(audEl.duration)}` : "";
+        $("viewer-info").textContent = `${(desc.ext || "AUDIO").toUpperCase()}${durTxt} · ${formatBytes(desc.size)}`;
+        if (!state.viewerFirstMarkSent) {
+          state.viewerFirstMarkSent = true;
+          await painted();
+          if (state.viewerReqId === reqId) {
+            await markTiming(`se ve ${desc.name}`);
+          }
+        }
+        if (resolveReady) resolveReady();
+      };
+
+      audEl.addEventListener("loadedmetadata", onAudioReady, { once: true });
+      audEl.addEventListener("canplay", onAudioReady, { once: true });
+      audEl.addEventListener("error", () => {
+        if (state.viewerReqId === reqId) state.viewerError = "Error al cargar el audio";
+        if (resolveReady) resolveReady();
+      }, { once: true });
+
+      audEl.play().then(() => {
+        if (state.viewerReqId === reqId) startAudioRaf();
+      }).catch(() => {});
+
+      if (readyPromise) await readyPromise;
+      return desc;
+    }
+
     if (desc.kind === "video" && desc.media_url) {
       vidEl.hidden = false;
       vidEl.muted = state.muted || true;
       vidEl.autoplay = true;
       vidEl.playsInline = true;
       vidEl.preload = "auto";
+      vidEl.loop = state.viewerVideo.repeat;
+      vidEl.playbackRate = state.viewerVideo.speeds[state.viewerVideo.speedIdx];
+      loadViewerSiblings(desc, reqId);
+      setupMediaSession(desc, vidEl);
 
       const cached = desc.cached_plan;
       if (cached) {
@@ -841,6 +1789,7 @@
       const startPlayback = (srcUrl) => {
         if (state.viewerReqId !== reqId) return;
         vidEl.src = srcUrl;
+        vidEl.playbackRate = state.viewerVideo.speeds[state.viewerVideo.speedIdx];
         const onFrameTrigger = () => verifyVideoFrameAndMark(vidEl, reqId, desc, resolveFirstFrame);
         vidEl.addEventListener("loadeddata", onFrameTrigger, { once: true });
         vidEl.addEventListener("playing", onFrameTrigger, { once: true });
@@ -891,7 +1840,7 @@
     const tab = activeTab();
     if (entry.is_dir) {
       await loadTabDirectory(tab, entry.full_path);
-    } else if (entry.kind === "image" || entry.kind === "video") {
+    } else if (entry.kind === "image" || entry.kind === "video" || entry.kind === "audio") {
       try {
         await openInViewer(entry.full_path);
       } catch (err) {
@@ -1924,6 +2873,316 @@
     // Sistema
     $("sys-refresh-btn").addEventListener("click", loadSystemStatus);
 
+    // ========= VISOR: EVENTOS DE FOTO, AUDIO Y VÍDEO =========
+    const stageEl = $("viewer-stage");
+    const vidEl = $("viewer-video");
+    const audEl = $("viewer-audio");
+    const tapeWrap = $("audio-tape-wrap");
+
+    // Pausa mutua entre audio y vídeo + MediaSession
+    audEl.addEventListener("play", () => {
+      if (!vidEl.paused) vidEl.pause();
+      startAudioRaf();
+      updateAudioUi();
+    });
+    audEl.addEventListener("pause", () => {
+      stopAudioRaf();
+      updateAudioUi();
+    });
+    audEl.addEventListener("timeupdate", () => {
+      if (state.view === "viewer" && state.viewerDesc?.kind === "audio" && !state.viewerAudio.rafId) {
+        updateAudioUi();
+      }
+    });
+    audEl.addEventListener("loadedmetadata", () => updateAudioUi());
+    audEl.addEventListener("ended", () => {
+      stopAudioRaf();
+      updateAudioUi();
+      if (state.viewerAudio.repeat === "one") {
+        audEl.currentTime = 0;
+        audEl.play().catch(() => {});
+      } else {
+        navigateViewerSibling(1, { fromEnded: true });
+      }
+    });
+
+    vidEl.addEventListener("play", () => {
+      if (!audEl.paused) audEl.pause();
+      updateMediaSessionPosition(vidEl);
+    });
+    vidEl.addEventListener("pause", () => updateMediaSessionPosition(vidEl));
+    vidEl.addEventListener("timeupdate", () => updateMediaSessionPosition(vidEl));
+
+    // Controles de audio
+    $("audio-play-btn").addEventListener("click", () => {
+      if (audEl.paused) audEl.play().catch(() => {});
+      else audEl.pause();
+    });
+    $("audio-prev-btn").addEventListener("click", () => navigateViewerSibling(-1, { wrap: true }));
+    $("audio-next-btn").addEventListener("click", () => navigateViewerSibling(1, { wrap: true }));
+    $("audio-shuffle-btn").addEventListener("click", () => {
+      state.viewerAudio.shuffle = !state.viewerAudio.shuffle;
+      updateAudioUi();
+      showViewerHud(state.viewerAudio.shuffle ? "Aleatorio activado" : "Aleatorio desactivado");
+    });
+    $("audio-repeat-btn").addEventListener("click", () => {
+      const order = ["off", "all", "one"];
+      const next = order[(order.indexOf(state.viewerAudio.repeat) + 1) % order.length];
+      state.viewerAudio.repeat = next;
+      updateAudioUi();
+      showViewerHud(next === "one" ? "Repetir pista" : next === "all" ? "Repetir carpeta" : "Sin repetición");
+    });
+    $("audio-speed-btn").addEventListener("click", () => {
+      const a = state.viewerAudio;
+      a.speedIdx = (a.speedIdx + 1) % a.speeds.length;
+      audEl.playbackRate = a.speeds[a.speedIdx];
+      updateAudioUi();
+      showViewerHud(`Velocidad ${String(audEl.playbackRate).replace(".", ",")}×`);
+    });
+    $("audio-mute-btn").addEventListener("click", () => {
+      audEl.muted = !audEl.muted;
+      state.muted = audEl.muted;
+      showViewerHud(audEl.muted ? "Silenciado" : "Audio activo");
+    });
+    $("audio-vol-slider").addEventListener("input", (e) => {
+      const v = Number(e.target.value);
+      audEl.volume = clamp(v, 0, 1);
+      if (v > 0 && audEl.muted) audEl.muted = false;
+    });
+    $("audio-queue-btn").addEventListener("click", () => toggleViewerQueue());
+
+    // Cinta de forma de onda arrastrable bajo cabezal fijo
+    tapeWrap.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || state.viewerDesc?.kind !== "audio") return;
+      const a = state.viewerAudio;
+      a.dragging = true;
+      a.dragMoved = false;
+      a.dragStartX = e.clientX;
+      a.dragStartTime = audEl.currentTime || 0;
+      tapeWrap.classList.add("dragging");
+      tapeWrap.setPointerCapture(e.pointerId);
+    });
+    tapeWrap.addEventListener("pointermove", (e) => {
+      const a = state.viewerAudio;
+      if (!a.dragging) return;
+      const dur = Number.isFinite(audEl.duration) && audEl.duration > 0 ? audEl.duration : 0;
+      if (!dur) return;
+      const dx = e.clientX - a.dragStartX;
+      if (Math.abs(dx) > 3) a.dragMoved = true;
+      const { totalW } = audioTapeMetrics();
+      const dt = (-dx / totalW) * dur;
+      audEl.currentTime = clamp(a.dragStartTime + dt, 0, dur);
+      updateAudioUi();
+    });
+    const endTapeDrag = (e) => {
+      const a = state.viewerAudio;
+      if (!a.dragging) return;
+      a.dragging = false;
+      tapeWrap.classList.remove("dragging");
+      if (!a.dragMoved && Number.isFinite(audEl.duration) && audEl.duration > 0) {
+        const rect = tapeWrap.getBoundingClientRect();
+        const clickDx = e.clientX - (rect.left + rect.width / 2);
+        const { totalW } = audioTapeMetrics();
+        const dt = (clickDx / totalW) * audEl.duration;
+        audEl.currentTime = clamp((audEl.currentTime || 0) + dt, 0, audEl.duration);
+        updateAudioUi();
+      }
+    };
+    tapeWrap.addEventListener("pointerup", endTapeDrag);
+    tapeWrap.addEventListener("pointercancel", endTapeDrag);
+
+    // Cola desplegable (L)
+    $("viewer-queue-close").addEventListener("click", () => toggleViewerQueue(false));
+    $("viewer-queue-list").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-vq-idx]");
+      if (!btn) return;
+      const idx = Number(btn.dataset.vqIdx);
+      const item = state.viewerSiblings.items[idx];
+      if (!item) return;
+      state.viewerSiblings.index = idx;
+      openInViewer(item.path).catch((err) => showToast(String(err), "err"));
+    });
+
+    // Barra inferior del visor (botones)
+    $("vt-prev").addEventListener("click", () => navigateViewerSibling(-1));
+    $("vt-next").addEventListener("click", () => navigateViewerSibling(1));
+    $("vt-zoom-in").addEventListener("click", () => zoomPhotoAt(state.viewerPhoto.scale * 1.4));
+    $("vt-zoom-out").addEventListener("click", () => zoomPhotoAt(state.viewerPhoto.scale / 1.4));
+    $("vt-fit").addEventListener("click", () => { resetPhotoTransform(true); showViewerHud("Ajustar"); });
+    $("vt-100").addEventListener("click", () => { zoomPhotoAt(1); showViewerHud("100%"); });
+    $("vt-rotate").addEventListener("click", () => rotatePhotoView());
+    $("vt-eyedropper").addEventListener("click", () => toggleEyedropper(false));
+    $("vt-frame-prev").addEventListener("click", () => stepVideoFrame(-1));
+    $("vt-frame-next").addEventListener("click", () => stepVideoFrame(1));
+    $("vt-vid-speed").addEventListener("click", () => {
+      const v = state.viewerVideo;
+      v.speedIdx = (v.speedIdx + 1) % v.speeds.length;
+      vidEl.playbackRate = v.speeds[v.speedIdx];
+      updateViewerToolbar();
+      showViewerHud(`Velocidad ${String(vidEl.playbackRate).replace(".", ",")}×`);
+    });
+    $("vt-vid-repeat").addEventListener("click", () => {
+      state.viewerVideo.repeat = !state.viewerVideo.repeat;
+      vidEl.loop = state.viewerVideo.repeat;
+      updateViewerToolbar();
+      showViewerHud(state.viewerVideo.repeat ? "Repetir vídeo activado" : "Repetir vídeo desactivado");
+    });
+    $("vt-vid-queue").addEventListener("click", () => toggleViewerQueue());
+    $("vt-focus").addEventListener("click", () => setViewerFocus(!state.viewerFocus));
+    $("vt-trash").addEventListener("click", () => trashCurrentViewerItem());
+
+    // Gestos de foto en #viewer-stage (rueda zoom hacia cursor hasta 128×, pan, cuentagotas, doble clic)
+    stageEl.addEventListener("wheel", (e) => {
+      if (state.view !== "viewer" || !state.viewerDesc || state.viewerDesc.cloud_only) return;
+      if (e.target.closest("#viewer-queue-drawer")) return;
+      if (state.viewerDesc.kind === "image") {
+        e.preventDefault();
+        const factor = Math.exp(-e.deltaY * 0.0018);
+        zoomPhotoAt(state.viewerPhoto.scale * factor, e.clientX, e.clientY);
+      } else if (state.viewerDesc.kind === "video") {
+        e.preventDefault();
+        const step = e.deltaY < 0 ? 5 : -5;
+        const dur = Number.isFinite(vidEl.duration) ? vidEl.duration : Infinity;
+        vidEl.currentTime = clamp((vidEl.currentTime || 0) + step, 0, dur);
+        showViewerHud(`${step > 0 ? "+5 s" : "−5 s"} · ${formatClock(vidEl.currentTime)}`);
+      }
+    }, { passive: false });
+
+    stageEl.addEventListener("pointerdown", (e) => {
+      if (state.view !== "viewer" || state.viewerDesc?.kind !== "image" || e.button !== 0) return;
+      if (e.target.closest("#viewer-queue-drawer")) return;
+      const p = state.viewerPhoto;
+      p.lastMouseX = e.clientX;
+      p.lastMouseY = e.clientY;
+      if (p.eyedropper) {
+        e.preventDefault();
+        pickAndCopyColorAt(e.clientX, e.clientY);
+        return;
+      }
+      e.preventDefault();
+      p.panning = true;
+      p.panStartX = e.clientX;
+      p.panStartY = e.clientY;
+      p.panOriginX = p.panX;
+      p.panOriginY = p.panY;
+      stageEl.setPointerCapture(e.pointerId);
+      applyPhotoTransform();
+    });
+
+    stageEl.addEventListener("pointermove", (e) => {
+      if (state.view !== "viewer" || state.viewerDesc?.kind !== "image") return;
+      const p = state.viewerPhoto;
+      p.lastMouseX = e.clientX;
+      p.lastMouseY = e.clientY;
+      if (p.panning) {
+        p.panX = p.panOriginX + (e.clientX - p.panStartX);
+        p.panY = p.panOriginY + (e.clientY - p.panStartY);
+        p.fitMode = false;
+        applyPhotoTransform();
+        return;
+      }
+      if (p.eyedropper) {
+        const hit = screenToImagePixel(e.clientX, e.clientY);
+        p.hoverPixel = hit;
+        if (hit) samplePhotoPixel(hit.px, hit.py);
+        if (p.scale >= 12) drawPixelGrid();
+      }
+    });
+
+    const endPhotoPan = () => {
+      const p = state.viewerPhoto;
+      if (!p.panning) return;
+      p.panning = false;
+      applyPhotoTransform();
+    };
+    stageEl.addEventListener("pointerup", endPhotoPan);
+    stageEl.addEventListener("pointercancel", endPhotoPan);
+
+    stageEl.addEventListener("dblclick", (e) => {
+      if (state.view !== "viewer" || state.viewerDesc?.kind !== "image" || state.viewerPhoto.eyedropper) return;
+      if (e.target.closest("#viewer-queue-drawer")) return;
+      const p = state.viewerPhoto;
+      if (p.fitMode || Math.abs(p.scale - 1) > 0.05) {
+        zoomPhotoAt(1, e.clientX, e.clientY);
+        showViewerHud("100%");
+      } else {
+        resetPhotoTransform(false);
+        showViewerHud("Ajustar");
+      }
+    });
+
+    // Gestos de vídeo: arrastrar horizontal para scrub, mantener pulsado para 2× temporal
+    let videoPointerDown = false;
+    vidEl.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || state.viewerDesc?.kind !== "video") return;
+      const rect = vidEl.getBoundingClientRect();
+      // Dejar intacta la barra nativa inferior del control <video>
+      if (rect.bottom - e.clientY <= 54) return;
+      const v = state.viewerVideo;
+      videoPointerDown = true;
+      v.scrubbing = false;
+      v.holding2x = false;
+      v.suppressClick = false;
+      v.scrubStartX = e.clientX;
+      v.scrubStartY = e.clientY;
+      v.scrubStartTime = vidEl.currentTime || 0;
+      clearTimeout(v.holdTimer);
+      v.holdTimer = setTimeout(() => {
+        if (!videoPointerDown || v.scrubbing) return;
+        v.holding2x = true;
+        v.preHoldRate = vidEl.playbackRate;
+        vidEl.playbackRate = 2;
+        if (vidEl.paused) vidEl.play().catch(() => {});
+        showViewerHud("2× temporal", true);
+      }, 260);
+    });
+
+    vidEl.addEventListener("pointermove", (e) => {
+      if (!videoPointerDown || state.viewerDesc?.kind !== "video") return;
+      const v = state.viewerVideo;
+      const dx = e.clientX - v.scrubStartX;
+      const dy = e.clientY - v.scrubStartY;
+      if (!v.scrubbing && !v.holding2x && Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) {
+        clearTimeout(v.holdTimer);
+        v.scrubbing = true;
+        try { vidEl.setPointerCapture(e.pointerId); } catch (_) {}
+      }
+      if (v.scrubbing && Number.isFinite(vidEl.duration) && vidEl.duration > 0) {
+        const secPerPx = Math.max(vidEl.duration / Math.max(vidEl.clientWidth || 640, 360), 0.035);
+        const target = clamp(v.scrubStartTime + dx * secPerPx, 0, vidEl.duration);
+        vidEl.currentTime = target;
+        const delta = target - v.scrubStartTime;
+        showViewerHud(`${delta >= 0 ? "+" : "−"}${Math.abs(delta).toFixed(1)} s · ${formatClock(target)} / ${formatClock(vidEl.duration)}`, true);
+      }
+    });
+
+    const endVideoGesture = () => {
+      if (!videoPointerDown) return;
+      videoPointerDown = false;
+      const v = state.viewerVideo;
+      clearTimeout(v.holdTimer);
+      if (v.holding2x) {
+        vidEl.playbackRate = v.preHoldRate || v.speeds[v.speedIdx];
+        v.holding2x = false;
+        v.suppressClick = true;
+        hideViewerHud();
+      }
+      if (v.scrubbing) {
+        v.scrubbing = false;
+        v.suppressClick = true;
+        showViewerHud(`${formatClock(vidEl.currentTime)} / ${formatClock(vidEl.duration)}`);
+      }
+    };
+    vidEl.addEventListener("pointerup", endVideoGesture);
+    vidEl.addEventListener("pointercancel", endVideoGesture);
+    vidEl.addEventListener("click", (e) => {
+      if (state.viewerVideo.suppressClick) {
+        e.preventDefault();
+        e.stopPropagation();
+        state.viewerVideo.suppressClick = false;
+      }
+    }, true);
+
     // Atajos globales de teclado
     window.addEventListener("keydown", (e) => {
       if (!$("modal-backdrop").hidden) {
@@ -1954,6 +3213,124 @@
         if (e.key === "2") { e.preventDefault(); setView("convert"); return; }
         if (e.key === "3") { e.preventDefault(); setView("pdf"); return; }
         if (e.key === "4") { e.preventDefault(); setView("system"); return; }
+      }
+
+      // Atajos del Visor (Foto / Audio / Vídeo)
+      if (state.view === "viewer" && !inInput && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        const kind = state.viewerDesc?.kind;
+        const keyLow = e.key.toLowerCase();
+
+        if (e.key === "Escape") {
+          if (state.viewerPhoto.eyedropper) { e.preventDefault(); toggleEyedropper(false); return; }
+          if (state.viewerFocus) { e.preventDefault(); setViewerFocus(false); return; }
+          if (state.viewerQueueOpen) { e.preventDefault(); toggleViewerQueue(false); return; }
+          return;
+        }
+        if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          navigateViewerSibling(-1);
+          return;
+        }
+        if (e.key === "ArrowRight") {
+          e.preventDefault();
+          navigateViewerSibling(1);
+          return;
+        }
+        if (e.key === "Delete") {
+          e.preventDefault();
+          trashCurrentViewerItem();
+          return;
+        }
+        if (keyLow === "f") {
+          e.preventDefault();
+          setViewerFocus(!state.viewerFocus);
+          return;
+        }
+
+        if (kind === "image") {
+          if (e.key === "+" || e.key === "=") {
+            e.preventDefault();
+            zoomPhotoAt(state.viewerPhoto.scale * 1.4);
+            showViewerHud(`${Math.round(state.viewerPhoto.scale * 100)}%`);
+            return;
+          }
+          if (e.key === "-" || e.key === "_") {
+            e.preventDefault();
+            zoomPhotoAt(state.viewerPhoto.scale / 1.4);
+            showViewerHud(`${Math.round(state.viewerPhoto.scale * 100)}%`);
+            return;
+          }
+          if (e.key === "0") {
+            e.preventDefault();
+            resetPhotoTransform(true);
+            showViewerHud("Ajustar");
+            return;
+          }
+          if (e.key === "1") {
+            e.preventDefault();
+            zoomPhotoAt(1);
+            showViewerHud("100%");
+            return;
+          }
+          if (keyLow === "r") {
+            e.preventDefault();
+            rotatePhotoView();
+            return;
+          }
+          if (keyLow === "c") {
+            e.preventDefault();
+            toggleEyedropper(true);
+            return;
+          }
+        } else if (kind === "audio") {
+          if (e.key === " " || keyLow === "k") {
+            e.preventDefault();
+            if (audEl.paused) audEl.play().catch(() => {});
+            else audEl.pause();
+            return;
+          }
+          if (keyLow === "l") { e.preventDefault(); toggleViewerQueue(); return; }
+          if (keyLow === "m") { e.preventDefault(); $("audio-mute-btn").click(); return; }
+          if (keyLow === "r") { e.preventDefault(); $("audio-repeat-btn").click(); return; }
+          if (keyLow === "s") { e.preventDefault(); $("audio-shuffle-btn").click(); return; }
+          if (e.key === "[" || e.key === "]") {
+            e.preventDefault();
+            const a = state.viewerAudio;
+            a.speedIdx = clamp(a.speedIdx + (e.key === "]" ? 1 : -1), 0, a.speeds.length - 1);
+            audEl.playbackRate = a.speeds[a.speedIdx];
+            updateAudioUi();
+            showViewerHud(`Velocidad ${String(audEl.playbackRate).replace(".", ",")}×`);
+            return;
+          }
+        } else if (kind === "video") {
+          if (e.key === " " || keyLow === "k") {
+            e.preventDefault();
+            if (vidEl.paused) vidEl.play().catch(() => {});
+            else vidEl.pause();
+            return;
+          }
+          if (e.key === ",") { e.preventDefault(); stepVideoFrame(-1); return; }
+          if (e.key === ".") { e.preventDefault(); stepVideoFrame(1); return; }
+          if (keyLow === "l") { e.preventDefault(); toggleViewerQueue(); return; }
+          if (keyLow === "r") { e.preventDefault(); $("vt-vid-repeat").click(); return; }
+          if (keyLow === "m") {
+            e.preventDefault();
+            vidEl.muted = !vidEl.muted;
+            state.muted = vidEl.muted;
+            showViewerHud(vidEl.muted ? "Silenciado" : "Sonido activo");
+            return;
+          }
+          if (e.key === "[" || e.key === "]") {
+            e.preventDefault();
+            const v = state.viewerVideo;
+            v.speedIdx = clamp(v.speedIdx + (e.key === "]" ? 1 : -1), 0, v.speeds.length - 1);
+            vidEl.playbackRate = v.speeds[v.speedIdx];
+            updateViewerToolbar();
+            showViewerHud(`Velocidad ${String(vidEl.playbackRate).replace(".", ",")}×`);
+            return;
+          }
+        }
+        return;
       }
 
       if (state.view !== "files") return;
@@ -2049,10 +3426,25 @@
       }
     });
 
-    // Redimensionar ventana -> recalcular filas virtualizadas
+    // Redimensionar ventana / stage -> recalcular filas virtualizadas y visor
+    const handleViewerLayout = () => {
+      if (state.view !== "viewer") return;
+      if (state.viewerDesc?.kind === "image") {
+        if (state.viewerPhoto.fitMode) resetPhotoTransform(false);
+        else applyPhotoTransform();
+      } else if (state.viewerDesc?.kind === "audio") {
+        drawAudioWaveform();
+      }
+    };
     window.addEventListener("resize", () => {
       if (state.view === "files") renderVirtualRows();
+      else handleViewerLayout();
     });
+    if (typeof ResizeObserver === "function") {
+      const ro = new ResizeObserver(handleViewerLayout);
+      ro.observe(stageEl);
+      ro.observe(tapeWrap);
+    }
 
     // Drag & Drop nativo de Tauri v2 (con soporte de arrastre temprano deduplicado)
     if (listen) {
@@ -2077,6 +3469,14 @@
     setView,
     openInViewer,
     handleIncomingDrop,
+    navigateViewerSibling,
+    zoomPhotoAt,
+    resetPhotoTransform,
+    rotatePhotoView,
+    toggleEyedropper,
+    setViewerFocus,
+    toggleViewerQueue,
+    stepVideoFrame,
     runDeepSearch: (q) => runDeepSearch(activeTab(), q),
     invoke: (cmd, args) => invoke(cmd, args),
   };
