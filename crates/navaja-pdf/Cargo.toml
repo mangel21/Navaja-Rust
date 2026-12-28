@@ -5,6 +5,11 @@ edition.workspace = true
 
 [dependencies]
 navaja-core.workspace = true
+navaja-fs.workspace = true
+hayro = "0.10"
 lopdf = { version = "0.48", default-features = false, features = ["rayon"] }
 serde.workspace = true
 tempfile.workspace = true
+
+[dev-dependencies]
+image.workspace = true

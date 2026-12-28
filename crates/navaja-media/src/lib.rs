@@ -88,6 +88,8 @@ pub struct MediaDescriptor {
     pub media_url: Option<String>,
     pub preload_native_hint: bool,
     pub cached_plan: Option<PlaybackAnalysis>,
+    pub page_count: Option<usize>,
+    pub pdf_page_base_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -114,16 +116,29 @@ pub enum TranscodeMode {
 enum ResourceEntry {
     File(PathBuf),
     Transcode { path: PathBuf, mode: TranscodeMode },
+    Pdf(PathBuf),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct PdfPageCacheKey {
+    resource: String,
+    page: u32,
+    scale_centi: u32,
 }
 
 const PLAN_CACHE_CAP: usize = 64;
 const URL_CACHE_CAP: usize = 128;
+const PDF_PAGE_CACHE_CAP: usize = 48;
 
 #[derive(Default)]
 struct ServerRegistry {
     resources: HashMap<String, ResourceEntry>,
     url_by_version: HashMap<VersionKey, String>,
     url_order: VecDeque<VersionKey>,
+    pdf_url_by_version: HashMap<VersionKey, String>,
+    pdf_url_order: VecDeque<VersionKey>,
+    pdf_page_cache: HashMap<PdfPageCacheKey, Arc<Vec<u8>>>,
+    pdf_page_order: VecDeque<PdfPageCacheKey>,
     plan_by_version: HashMap<VersionKey, PlaybackAnalysis>,
     plan_order: VecDeque<VersionKey>,
 }
@@ -366,6 +381,45 @@ impl MediaServer {
         Ok(url)
     }
 
+    /// Registra un endpoint `/pdf-page/<token>/<id>` para renderizar páginas PDF bajo demanda en PNG con caché LRU.
+    pub fn register_pdf(&self, path: &Path) -> io::Result<String> {
+        if is_cloud_only(path) {
+            return Err(io::Error::other(
+                "PDF solo en la nube (OneDrive CLOUD_ONLY): no se descarga para lectura.",
+            ));
+        }
+        let canon = path.canonicalize()?;
+        let (size, mtime_ms) = file_version(&canon)?;
+        let key = VersionKey {
+            path: canon.to_string_lossy().into_owned(),
+            size,
+            mtime_ms,
+        };
+        if let Some(existing) = self
+            .reg
+            .read()
+            .unwrap()
+            .pdf_url_by_version
+            .get(&key)
+            .cloned()
+        {
+            return Ok(existing);
+        }
+        let resource = format!("/pdf-page/{}/{}", self.token, random_id()?);
+        let url = format!("http://{}{resource}", self.addr);
+        let mut reg = self.reg.write().unwrap();
+        reg.resources
+            .insert(resource, ResourceEntry::Pdf(canon));
+        if reg.pdf_url_order.len() >= URL_CACHE_CAP
+            && let Some(old_key) = reg.pdf_url_order.pop_front()
+        {
+            reg.pdf_url_by_version.remove(&old_key);
+        }
+        reg.pdf_url_by_version.insert(key.clone(), url.clone());
+        reg.pdf_url_order.push_back(key);
+        Ok(url)
+    }
+
     /// Construye el descriptor completo versionado por `(ruta, tamaño, mtime)` en una sola entrega,
     /// sin bloquear en FFprobe y protegiendo archivos OneDrive `CLOUD_ONLY`.
     pub fn describe(&self, path: &Path) -> io::Result<MediaDescriptor> {
@@ -401,6 +455,8 @@ impl MediaServer {
                 media_url: None,
                 preload_native_hint: false,
                 cached_plan: None,
+                page_count: None,
+                pdf_page_base_url: None,
             });
         }
         let canon = path.canonicalize()?;
@@ -414,6 +470,13 @@ impl MediaServer {
         let url = self.register(&canon)?;
         let cached_plan = self.reg.read().unwrap().plan_by_version.get(&key).cloned();
         let preload_native_hint = kind == Some(Kind::Video) && is_direct_container(&ext);
+        let (page_count, pdf_page_base_url) = if kind == Some(Kind::Pdf) {
+            let pages = navaja_pdf::pdf_info(&canon).ok().map(|i| i.pages);
+            let base = self.register_pdf(&canon).ok();
+            (pages, base)
+        } else {
+            (None, None)
+        };
         Ok(MediaDescriptor {
             path: path_s,
             name,
@@ -426,6 +489,8 @@ impl MediaServer {
             media_url: Some(url),
             preload_native_hint,
             cached_plan,
+            page_count,
+            pdf_page_base_url,
         })
     }
 
@@ -578,13 +643,75 @@ fn serve(req: Request, reg: &RwLock<ServerRegistry>) -> io::Result<()> {
     if !matches!(req.method(), Method::Get | Method::Head) {
         return req.respond(Response::empty(405));
     }
-    let clean_url = req.url().split('?').next().unwrap_or(req.url());
+    let (clean_url, query_str) = req.url().split_once('?').unwrap_or((req.url(), ""));
     let entry = reg.read().unwrap().resources.get(clean_url).cloned();
     let Some(entry) = entry else {
         return req.respond(Response::empty(404));
     };
 
     match entry {
+        ResourceEntry::Pdf(path) => {
+            let mut page: u32 = 1;
+            let mut scale: f32 = 1.5;
+            for pair in query_str.split('&') {
+                if let Some((k, v)) = pair.split_once('=') {
+                    if k == "page"
+                        && let Ok(p) = v.parse::<u32>()
+                    {
+                        page = p;
+                    } else if k == "scale"
+                        && let Ok(s) = v.parse::<f32>()
+                        && s.is_finite()
+                    {
+                        scale = s.clamp(0.15, 6.0);
+                    }
+                }
+            }
+            let scale_centi = (scale * 100.0).round() as u32;
+            let cache_key = PdfPageCacheKey {
+                resource: clean_url.to_owned(),
+                page,
+                scale_centi,
+            };
+            let png = if let Some(hit) = reg.read().unwrap().pdf_page_cache.get(&cache_key).cloned() {
+                hit
+            } else {
+                let Ok(rendered) =
+                    navaja_pdf::pdf_render_page_png(&path, page, scale_centi as f32 / 100.0)
+                else {
+                    return req.respond(Response::empty(404));
+                };
+                let arc = Arc::new(rendered);
+                let mut w = reg.write().unwrap();
+                if !w.pdf_page_cache.contains_key(&cache_key) {
+                    if w.pdf_page_order.len() >= PDF_PAGE_CACHE_CAP
+                        && let Some(old) = w.pdf_page_order.pop_front()
+                    {
+                        w.pdf_page_cache.remove(&old);
+                    }
+                    w.pdf_page_cache.insert(cache_key.clone(), Arc::clone(&arc));
+                    w.pdf_page_order.push_back(cache_key);
+                }
+                arc
+            };
+            let headers = vec![
+                header("Cache-Control", "private, max-age=3600, immutable"),
+                header("Content-Type", "image/png"),
+                header("Access-Control-Allow-Origin", "*"),
+                header("Timing-Allow-Origin", "*"),
+            ];
+            let len = png.len();
+            req.respond(
+                Response::new(
+                    StatusCode(200),
+                    headers,
+                    io::Cursor::new(png.as_ref().clone()),
+                    Some(len),
+                    None,
+                )
+                .with_chunked_threshold(usize::MAX),
+            )
+        }
         ResourceEntry::Transcode { path, mode } => {
             let Ok(mut child) = spawn_transcode_stream(&path, mode) else {
                 return req.respond(Response::empty(500));
@@ -773,5 +900,49 @@ mod tests {
         assert!(p3.is_hevc);
         assert!(p3.needs_transcode);
         assert_eq!((p3.width, p3.height), (1080, 1920));
+    }
+
+    #[test]
+    fn pdf_descriptor_and_http_page_render_with_lru_cache() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpStream;
+
+        let dir = tempfile::tempdir().unwrap();
+        let pdf_path = dir.path().join("muestra.pdf");
+        navaja_pdf::create_synthetic_pdf(&pdf_path, 2, Some("Muestra"), None).unwrap();
+
+        let srv = MediaServer::start().unwrap();
+        let desc = srv.describe(&pdf_path).unwrap();
+        assert_eq!(desc.kind, Some(Kind::Pdf));
+        assert_eq!(desc.page_count, Some(2));
+        let base_url = desc.pdf_page_base_url.expect("pdf_page_base_url esperado");
+
+        let fetch = |query: &str| -> Vec<u8> {
+            let full = format!("{base_url}{query}");
+            let rest = full.strip_prefix("http://").unwrap();
+            let (addr, req_path) = rest.split_once('/').unwrap();
+            let mut stream = TcpStream::connect(addr).unwrap();
+            write!(
+                stream,
+                "GET /{req_path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let mut resp = Vec::new();
+            stream.read_to_end(&mut resp).unwrap();
+            resp
+        };
+
+        let r1 = fetch("?page=1&scale=1.0");
+        let split1 = r1.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head1 = String::from_utf8_lossy(&r1[..split1]);
+        let body1 = &r1[split1 + 4..];
+        assert!(head1.starts_with("HTTP/1.1 200"), "{head1}");
+        assert!(head1.contains("Content-Type: image/png"), "{head1}");
+        assert!(body1.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        // Segunda petición idéntica debe salir exactamente igual desde la caché LRU
+        let r2 = fetch("?page=1&scale=1.0");
+        let split2 = r2.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        assert_eq!(body1, &r2[split2 + 4..]);
     }
 }

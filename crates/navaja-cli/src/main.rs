@@ -1,5 +1,9 @@
 use clap::{Parser, Subcommand, ValueEnum};
-use navaja_core::{KINDS, Kind, human_size, kind_of, parse_pages, size_change};
+use navaja_convert::{
+    DATA_TARGETS, DOC_TARGETS, convert_data_file, convert_doc_file, describe_table, zip_create,
+    zip_extract,
+};
+use navaja_core::{KINDS, Kind, ext_of, human_size, kind_of, parse_pages, size_change};
 use navaja_fs::{
     F_DIR, Sort, find_duplicates, list_dir, map_folder, move_entries, safe_rename, safe_trash,
     search_dir, sha256_file, sort_entries,
@@ -68,12 +72,14 @@ impl From<VideoPresetArg> for Preset {
 #[derive(ValueEnum, Clone, Copy)]
 enum VideoFormatArg {
     Mp4,
+    Webm,
     Gif,
 }
 impl From<VideoFormatArg> for OutputFormat {
     fn from(value: VideoFormatArg) -> Self {
         match value {
             VideoFormatArg::Mp4 => OutputFormat::Mp4,
+            VideoFormatArg::Webm => OutputFormat::Webm,
             VideoFormatArg::Gif => OutputFormat::Gif,
         }
     }
@@ -172,6 +178,39 @@ enum Action {
         #[command(subcommand)]
         accion: PdfAction,
     },
+    /// Convierte datos tabulares en Rust puro (CSV ⇄ JSON ⇄ TSV ⇄ Markdown ⇄ HTML)
+    Datos {
+        #[arg(required = true)]
+        rutas: Vec<PathBuf>,
+        /// Formato de salida: csv, json, tsv, md, html
+        #[arg(short = 'a', long = "a")]
+        formato: String,
+        /// Archivo o carpeta de salida
+        #[arg(short = 'o', long = "salida")]
+        salida: Option<PathBuf>,
+        /// Permite sustituir salidas existentes
+        #[arg(long)]
+        reemplazar: bool,
+    },
+    /// Convierte documentos de texto en Rust puro (Markdown → HTML, HTML → MD/TXT)
+    Doc {
+        #[arg(required = true)]
+        rutas: Vec<PathBuf>,
+        /// Formato de salida: html, md, txt
+        #[arg(short = 'a', long = "a")]
+        formato: String,
+        /// Archivo o carpeta de salida
+        #[arg(short = 'o', long = "salida")]
+        salida: Option<PathBuf>,
+        /// Permite sustituir salidas existentes
+        #[arg(long)]
+        reemplazar: bool,
+    },
+    /// Crea y extrae archivos ZIP en Rust puro (con protección zip-slip)
+    Zip {
+        #[command(subcommand)]
+        accion: ZipAction,
+    },
     /// Radiografía rápida de una carpeta (familias, top pesados y OneDrive solo-nube)
     Mapa {
         carpeta: PathBuf,
@@ -257,6 +296,23 @@ enum PdfAction {
     },
 }
 
+#[derive(Subcommand)]
+enum ZipAction {
+    /// Comprime archivos o carpetas en un archivo ZIP (omite OneDrive CLOUD_ONLY)
+    Crear {
+        #[arg(required = true)]
+        rutas: Vec<PathBuf>,
+        #[arg(short = 'o', long = "salida")]
+        salida: PathBuf,
+    },
+    /// Extrae un archivo ZIP con protección estricta contra zip-slip
+    Extraer {
+        archivo: PathBuf,
+        #[arg(short = 'o', long = "salida")]
+        salida: Option<PathBuf>,
+    },
+}
+
 fn expand(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     let mut seen = HashSet::new();
@@ -313,6 +369,9 @@ fn info(path: &Path) -> Result<Value> {
     let meta = match kind {
         Some(Kind::Image) => probe(path).map(|p| json!(p)),
         Some(Kind::Pdf) => pdf_info(path).map(|p| json!(p)),
+        Some(Kind::Data) if matches!(ext_of(path).as_str(), "csv" | "tsv" | "json") => {
+            describe_table(path).map(|t| json!(t))
+        }
         Some(Kind::Audio | Kind::Video) => navaja_media::ffprobe(path)
             .map(|value| value.unwrap_or_else(|| json!({"aviso":"FFprobe no está disponible."}))),
         _ => Ok(json!({})),
@@ -341,7 +400,12 @@ fn run(cli: Cli) -> Result<bool> {
                 {
                     continue;
                 }
-                let targets = if f.kind == Kind::Image { TARGETS } else { &[] };
+                let targets = match f.kind {
+                    Kind::Image => TARGETS,
+                    Kind::Data => DATA_TARGETS,
+                    Kind::Document => DOC_TARGETS,
+                    _ => &[],
+                };
                 if json {
                     rows.push(
                         json!({"kind":f.kind,"label":f.label,"exts":f.exts,"targets":targets}),
@@ -659,6 +723,182 @@ fn run(cli: Cli) -> Result<bool> {
                         res.output.display(),
                         grados,
                         res.pages,
+                        res.elapsed_ms
+                    );
+                }
+            }
+        },
+        Action::Datos {
+            rutas,
+            formato,
+            salida,
+            reemplazar,
+        } => {
+            let start = Instant::now();
+            let paths = expand(rutas)?;
+            let multi = paths.len() > 1;
+            if multi && let Some(dir) = &salida {
+                fs::create_dir_all(dir)?;
+            }
+            let mut ok = true;
+            let mut jobs = Vec::with_capacity(paths.len());
+            for p in &paths {
+                let target_out = if multi {
+                    salida.as_deref()
+                } else {
+                    salida.as_deref()
+                };
+                match convert_data_file(p, &formato, target_out, reemplazar) {
+                    Ok(res) => {
+                        if json {
+                            jobs.push(json!({
+                                "op": "data.convert",
+                                "inputs": [p],
+                                "target": res.target,
+                                "status": "done",
+                                "outputs": [res.output],
+                                "result": res,
+                                "error": Value::Null
+                            }));
+                        } else {
+                            println!(
+                                "{} → {}  [{} · {} ms]",
+                                p.display(),
+                                res.output.display(),
+                                size_change(res.input_bytes, res.output_bytes),
+                                res.elapsed_ms
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        ok = false;
+                        if json {
+                            jobs.push(json!({
+                                "op": "data.convert",
+                                "inputs": [p],
+                                "target": formato,
+                                "status": "error",
+                                "outputs": [],
+                                "error": e.to_string()
+                            }));
+                        } else {
+                            eprintln!("{} · {e}", p.display());
+                        }
+                    }
+                }
+            }
+            if json {
+                print_json(&json!({
+                    "ok": ok,
+                    "seconds": start.elapsed().as_secs_f64(),
+                    "jobs": jobs
+                }))?;
+            }
+            return Ok(ok);
+        }
+        Action::Doc {
+            rutas,
+            formato,
+            salida,
+            reemplazar,
+        } => {
+            let start = Instant::now();
+            let paths = expand(rutas)?;
+            let multi = paths.len() > 1;
+            if multi && let Some(dir) = &salida {
+                fs::create_dir_all(dir)?;
+            }
+            let mut ok = true;
+            let mut jobs = Vec::with_capacity(paths.len());
+            for p in &paths {
+                match convert_doc_file(p, &formato, salida.as_deref(), reemplazar) {
+                    Ok(res) => {
+                        if json {
+                            jobs.push(json!({
+                                "op": "doc.convert",
+                                "inputs": [p],
+                                "target": res.target,
+                                "status": "done",
+                                "outputs": [res.output],
+                                "result": res,
+                                "error": Value::Null
+                            }));
+                        } else {
+                            println!(
+                                "{} → {}  [{} · {} ms]",
+                                p.display(),
+                                res.output.display(),
+                                size_change(res.input_bytes, res.output_bytes),
+                                res.elapsed_ms
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        ok = false;
+                        if json {
+                            jobs.push(json!({
+                                "op": "doc.convert",
+                                "inputs": [p],
+                                "target": formato,
+                                "status": "error",
+                                "outputs": [],
+                                "error": e.to_string()
+                            }));
+                        } else {
+                            eprintln!("{} · {e}", p.display());
+                        }
+                    }
+                }
+            }
+            if json {
+                print_json(&json!({
+                    "ok": ok,
+                    "seconds": start.elapsed().as_secs_f64(),
+                    "jobs": jobs
+                }))?;
+            }
+            return Ok(ok);
+        }
+        Action::Zip { accion } => match accion {
+            ZipAction::Crear { rutas, salida } => {
+                let res = zip_create(&rutas, &salida)?;
+                if json {
+                    print_json(&json!({ "ok": true, "op": "zip.create", "result": res }))?;
+                } else {
+                    println!(
+                        "ZIP creado → {}  [{} archivo(s) · {} · {} ms]",
+                        res.output.display(),
+                        res.files,
+                        size_change(res.input_bytes, res.output_bytes),
+                        res.elapsed_ms
+                    );
+                }
+            }
+            ZipAction::Extraer { archivo, salida } => {
+                let dest = match salida {
+                    Some(d) => d,
+                    None => {
+                        let stem = archivo
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "extraido".to_owned());
+                        archivo
+                            .parent()
+                            .filter(|p| !p.as_os_str().is_empty())
+                            .unwrap_or(Path::new("."))
+                            .join(stem)
+                    }
+                };
+                let res = zip_extract(&archivo, &dest)?;
+                if json {
+                    print_json(&json!({ "ok": true, "op": "zip.extract", "result": res }))?;
+                } else {
+                    println!(
+                        "{} → {}  [{} archivo(s) · {} · {} ms]",
+                        archivo.display(),
+                        res.output_dir.display(),
+                        res.files,
+                        human_size(res.bytes),
                         res.elapsed_ms
                     );
                 }

@@ -104,6 +104,25 @@
       scrubStartTime: 0,
       suppressClick: false,
     },
+    viewerPdf: {
+      page: 1,
+      pageCount: 1,
+      scale: 1.25,
+      renderedScale: 0,
+      fitMode: true,
+      darkPaper: false,
+      thumbsOpen: false,
+      thumbsRenderedPath: null,
+      searchOpen: false,
+      searchQuery: "",
+      searchHits: [],
+      searchIdx: -1,
+      renderTimer: null,
+      baseUrl: null,
+      path: null,
+      baseW: 0,
+      baseH: 0,
+    },
 
     // Arrastre temprano (deduplicado antes/después del montaje)
     uiMounted: false,
@@ -122,6 +141,12 @@
     imageFormat: "jpg",
     videoPreset: "discord",
     videoFormat: "mp4",
+    dataFormat: "json",
+    docFormat: "html",
+    zipOp: "create",
+    lastOutputs: [],
+    batchTimerId: 0,
+    batchStartedAt: 0,
     busy: false,
 
     // PDF
@@ -288,6 +313,9 @@
       newViewerBtn.hidden = false;
       if (state.viewerDesc.cloud_only) {
         badge.textContent = "CLOUD_ONLY";
+        badge.hidden = false;
+      } else if (state.viewerDesc.kind === "pdf") {
+        badge.textContent = `PDF · ${state.viewerPdf.page}/${state.viewerPdf.pageCount}`;
         badge.hidden = false;
       } else if (state.viewerPlan) {
         const label =
@@ -670,8 +698,18 @@
       ? `1 seleccionado · ${sel[0].is_dir ? "carpeta" : formatBytes(sel[0].size)}`
       : `${n} seleccionados · ${formatBytes(totalSize)}`;
 
-    const convFiles = sel.filter((e) => !e.is_dir && (e.kind === "image" || e.kind === "video"));
+    const convFiles = sel.filter((e) =>
+      !e.is_dir && (
+        e.kind === "image" ||
+        e.kind === "video" ||
+        ["csv", "tsv", "json", "md", "markdown", "html", "htm", "txt", "zip"].includes(e.ext)
+      )
+    );
     const pdfFiles = sel.filter((e) => !e.is_dir && e.kind === "pdf");
+    const isSingleZip = sel.length === 1 && !sel[0].is_dir && sel[0].ext === "zip";
+    $("fx-zip-create-btn").hidden = sel.length === 0;
+    $("fx-zip-extract-btn").hidden = !isSingleZip;
+    if ($("ctx-zip-extract")) $("ctx-zip-extract").hidden = !isSingleZip;
     $("fx-send-convert-btn").hidden = convFiles.length === 0;
     $("fx-send-convert-btn").textContent = convFiles.length > 1
       ? `A Convertir (${convFiles.length})`
@@ -739,6 +777,15 @@
         rows.push(["Dimensiones", `${ql.image.width} × ${ql.image.height}`]);
         rows.push(["Canal alfa", ql.image.has_alpha ? "Sí" : "No"]);
       } else if (ql.pdf) {
+        const thumb = $("ql-pdf-thumb");
+        if (thumb) {
+          if (ql.media_url) {
+            thumb.src = ql.media_url;
+            thumb.hidden = false;
+          } else {
+            thumb.hidden = true;
+          }
+        }
         $("ql-pdf-pages").textContent = `${ql.pdf.pages} página${ql.pdf.pages === 1 ? "" : "s"}`;
         $("ql-pdf-title").textContent = ql.pdf.title || ql.name;
         $("ql-pdf-card").hidden = false;
@@ -757,6 +804,12 @@
         $("ql-text").textContent = ql.text_preview + (ql.text_truncated ? "\n\n[… truncado a 16 KB]" : "");
         $("ql-text").hidden = false;
         $("ql-stage").hidden = false;
+      }
+      if (ql.table) {
+        rows.push(["Tabla", `${ql.table.rows} filas × ${ql.table.columns} col.`]);
+        if (ql.table.headers?.length) {
+          rows.push(["Columnas", ql.table.headers.slice(0, 6).join(", ")]);
+        }
       }
       if (ql.error) rows.push(["Aviso", ql.error]);
       $("detail-kv").innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd class="mono">${escapeHtml(v)}</dd>`).join("");
@@ -826,6 +879,39 @@
     }
   }
 
+  async function actionZipCreateSelected() {
+    const tab = activeTab();
+    const sel = getSelectedEntries(tab);
+    if (!sel.length) return;
+    try {
+      const res = await invoke("zip_create_cmd", {
+        paths: sel.map((e) => e.full_path),
+        output: null,
+      });
+      const skip = res.skipped_cloud ? ` (${res.skipped_cloud} solo-nube omitidos)` : "";
+      showToast(`ZIP creado (${res.files} archivo${res.files === 1 ? "" : "s"}, ${formatBytes(res.output_bytes)})${skip}`, "ok");
+      await loadTabDirectory(tab, tab.path, { pushHistory: false });
+    } catch (err) {
+      showToast(String(err), "err");
+    }
+  }
+
+  async function actionZipExtractSelected() {
+    const tab = activeTab();
+    const sel = getSelectedEntries(tab);
+    if (sel.length !== 1 || sel[0].is_dir || sel[0].ext !== "zip") return;
+    try {
+      const res = await invoke("zip_extract_cmd", {
+        path: sel[0].full_path,
+        outputDir: null,
+      });
+      showToast(`Extraídos ${res.files} archivo${res.files === 1 ? "" : "s"} en «${tabDisplayTitle(res.output_dir)}»`, "ok");
+      await loadTabDirectory(tab, tab.path, { pushHistory: false });
+    } catch (err) {
+      showToast(String(err), "err");
+    }
+  }
+
   // ========= VISOR INTEGRADO (FOTO NIVEL ZEIGER / AUDIO ESTILO UNTITLED / VIDEO MEJORADO) =========
   function stopAudioRaf() {
     if (state.viewerAudio.rafId) {
@@ -853,13 +939,14 @@
     const kind = desc && !desc.cloud_only ? desc.kind : null;
     const sibs = state.viewerSiblings;
     const hasSibs = sibs.items.length > 1;
-    $("vt-nav-group").hidden = !kind || sibs.items.length === 0;
+    $("vt-nav-group").hidden = !kind || kind === "pdf" || sibs.items.length === 0;
     $("vt-prev").disabled = !hasSibs;
     $("vt-next").disabled = !hasSibs;
     $("vt-counter").textContent = sibs.items.length
       ? `${sibs.index + 1} / ${sibs.items.length}`
       : "";
     $("vt-photo-group").hidden = kind !== "image";
+    $("vt-pdf-group").hidden = kind !== "pdf";
     $("vt-video-group").hidden = kind !== "video";
     $("vt-common-group").hidden = !desc;
     $("vt-focus").setAttribute("aria-pressed", state.viewerFocus ? "true" : "false");
@@ -869,6 +956,22 @@
     $("vt-vid-repeat").setAttribute("aria-pressed", state.viewerVideo.repeat ? "true" : "false");
     const vs = state.viewerVideo.speeds[state.viewerVideo.speedIdx];
     $("vt-vid-speed").textContent = `${String(vs).replace(".", ",")}×`;
+
+    if (kind === "pdf") {
+      const pdf = state.viewerPdf;
+      $("vt-pdf-prev").disabled = pdf.page <= 1;
+      $("vt-pdf-next").disabled = pdf.page >= pdf.pageCount;
+      $("vt-pdf-page-input").max = String(pdf.pageCount);
+      if (document.activeElement !== $("vt-pdf-page-input")) {
+        $("vt-pdf-page-input").value = String(pdf.page);
+      }
+      $("vt-pdf-page-total").textContent = `/ ${pdf.pageCount}`;
+      $("vt-pdf-zoom-label").textContent = `${Math.round(pdf.scale * 100)}%`;
+      $("vt-pdf-theme").setAttribute("aria-pressed", pdf.darkPaper ? "true" : "false");
+      $("vt-pdf-theme").textContent = pdf.darkPaper ? "Oscuro" : "Papel";
+      $("vt-pdf-search").setAttribute("aria-pressed", pdf.searchOpen ? "true" : "false");
+      $("vt-pdf-thumbs").setAttribute("aria-pressed", pdf.thumbsOpen ? "true" : "false");
+    }
   }
 
   function renderViewerQueue() {
@@ -1570,6 +1673,293 @@
     showViewerHud(`${dir > 0 ? "+1" : "−1"} fotograma · ${formatClock(vidEl.currentTime)}`);
   }
 
+  // ----- Lector de PDF integrado 100 % Rust puro (hayro) -----
+  function pdfPageUrl(page, scale) {
+    const base = state.viewerPdf.baseUrl;
+    if (!base) return "";
+    const s = clamp(scale, 0.2, 5.0).toFixed(2);
+    return `${base}?page=${page}&scale=${s}`;
+  }
+
+  function applyPdfDisplaySize() {
+    const pdf = state.viewerPdf;
+    const img = $("viewer-pdf-img");
+    const wrap = $("pdf-canvas-wrap");
+    if (!pdf.baseW || !pdf.baseH || !img) return;
+    if (pdf.fitMode && wrap) {
+      const availW = Math.max(wrap.clientWidth - 52, 240);
+      const availH = Math.max(wrap.clientHeight - 44, 240);
+      pdf.scale = clamp(Math.min(availW / pdf.baseW, availH / pdf.baseH), 0.25, 4.0);
+    }
+    img.style.width = `${Math.round(pdf.baseW * pdf.scale)}px`;
+    img.style.height = `${Math.round(pdf.baseH * pdf.scale)}px`;
+    updateViewerToolbar();
+    if (state.viewerDesc) {
+      $("viewer-info").textContent = `Pág. ${pdf.page}/${pdf.pageCount} · ${Math.round(pdf.scale * 100)}% · ${formatBytes(state.viewerDesc.size)}`;
+    }
+  }
+
+  function schedulePdfSharpRerender() {
+    const pdf = state.viewerPdf;
+    clearTimeout(pdf.renderTimer);
+    const dpr = window.devicePixelRatio || 1;
+    const desired = clamp(pdf.scale * dpr, 0.35, 5.0);
+    if (pdf.renderedScale > 0 && Math.abs(desired - pdf.renderedScale) / pdf.renderedScale < 0.14) {
+      return;
+    }
+    const reqId = state.viewerReqId;
+    const page = pdf.page;
+    pdf.renderTimer = setTimeout(() => {
+      if (state.viewerReqId !== reqId || state.viewerDesc?.kind !== "pdf" || state.viewerPdf.page !== page) return;
+      renderPdfPage(page, { keepFit: state.viewerPdf.fitMode, silent: true });
+    }, 150);
+  }
+
+  async function renderPdfPage(page, opts = {}) {
+    const pdf = state.viewerPdf;
+    const desc = state.viewerDesc;
+    if (!desc || desc.kind !== "pdf" || !pdf.baseUrl) return;
+    const reqId = state.viewerReqId;
+    const targetPage = clamp(Math.floor(Number(page) || 1), 1, Math.max(1, pdf.pageCount));
+    pdf.page = targetPage;
+    if (!opts.keepFit && opts.fitMode != null) pdf.fitMode = !!opts.fitMode;
+
+    const dpr = window.devicePixelRatio || 1;
+    const renderScale = clamp((pdf.fitMode ? Math.max(pdf.scale, 1.35) : pdf.scale) * dpr, 0.4, 5.0);
+    const url = pdfPageUrl(targetPage, renderScale);
+    const img = $("viewer-pdf-img");
+
+    updateTopbar();
+    updateViewerToolbar();
+    highlightActivePdfThumb();
+
+    img.src = url;
+    try {
+      await img.decode();
+    } catch (_) {
+      await new Promise((resolve) => {
+        if (img.complete) return resolve();
+        img.addEventListener("load", resolve, { once: true });
+        img.addEventListener("error", resolve, { once: true });
+      });
+    }
+    if (state.viewerReqId !== reqId) return;
+    if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+      pdf.renderedScale = renderScale;
+      pdf.baseW = img.naturalWidth / renderScale;
+      pdf.baseH = img.naturalHeight / renderScale;
+      applyPdfDisplaySize();
+      state.viewerFrameVerified = true;
+      if (!opts.silent && !state.viewerFirstMarkSent) {
+        state.viewerFirstMarkSent = true;
+        await painted();
+        if (state.viewerReqId === reqId) {
+          await markTiming("se ve " + desc.name);
+        }
+      }
+      // Precargar página siguiente y anterior en caché LRU del servidor local
+      for (const nextP of [targetPage + 1, targetPage - 1]) {
+        if (nextP >= 1 && nextP <= pdf.pageCount) {
+          const pre = new Image();
+          pre.decoding = "async";
+          pre.src = pdfPageUrl(nextP, renderScale);
+        }
+      }
+    }
+  }
+
+  function setPdfZoom(nextScale, clientX = null, clientY = null) {
+    const pdf = state.viewerPdf;
+    if (state.viewerDesc?.kind !== "pdf") return;
+    const wrap = $("pdf-canvas-wrap");
+    const prevScale = pdf.scale || 1;
+    const clamped = clamp(nextScale, 0.25, 4.5);
+    const ratio = clamped / prevScale;
+
+    let relX = 0.5;
+    let relY = 0.5;
+    let cx = 0;
+    let cy = 0;
+    if (wrap && clientX != null && clientY != null) {
+      const rect = wrap.getBoundingClientRect();
+      cx = clientX - rect.left;
+      cy = clientY - rect.top;
+      relX = (wrap.scrollLeft + cx) / Math.max(wrap.scrollWidth, 1);
+      relY = (wrap.scrollTop + cy) / Math.max(wrap.scrollHeight, 1);
+    }
+
+    pdf.fitMode = false;
+    pdf.scale = clamped;
+    applyPdfDisplaySize();
+
+    if (wrap && clientX != null && clientY != null) {
+      wrap.scrollLeft = Math.max(0, relX * wrap.scrollWidth - cx);
+      wrap.scrollTop = Math.max(0, relY * wrap.scrollHeight - cy);
+    } else if (wrap && Number.isFinite(ratio)) {
+      wrap.scrollLeft = Math.max(0, wrap.scrollLeft * ratio);
+      wrap.scrollTop = Math.max(0, wrap.scrollTop * ratio);
+    }
+    schedulePdfSharpRerender();
+  }
+
+  function togglePdfTheme() {
+    if (state.viewerDesc?.kind !== "pdf") return;
+    state.viewerPdf.darkPaper = !state.viewerPdf.darkPaper;
+    $("viewer-pdf-wrap").classList.toggle("pdf-dark", state.viewerPdf.darkPaper);
+    updateViewerToolbar();
+    showViewerHud(state.viewerPdf.darkPaper ? "PDF: oscuro invertido" : "PDF: papel claro");
+  }
+
+  function highlightActivePdfThumb() {
+    const list = $("pdf-thumbs-list");
+    if (!list) return;
+    const cur = state.viewerPdf.page;
+    list.querySelectorAll(".pdf-thumb-item").forEach((el) => {
+      const active = Number(el.dataset.pdfThumb) === cur;
+      el.classList.toggle("active", active);
+      if (active && state.viewerPdf.thumbsOpen) {
+        el.scrollIntoView({ block: "nearest" });
+      }
+    });
+  }
+
+  function renderPdfThumbs() {
+    const pdf = state.viewerPdf;
+    const drawer = $("pdf-thumbs-drawer");
+    const list = $("pdf-thumbs-list");
+    drawer.hidden = !pdf.thumbsOpen;
+    $("pdf-thumbs-count").textContent = String(pdf.pageCount);
+    if (!pdf.thumbsOpen || !pdf.baseUrl) return;
+    if (pdf.thumbsRenderedPath === pdf.path && list.children.length === pdf.pageCount) {
+      highlightActivePdfThumb();
+      return;
+    }
+    pdf.thumbsRenderedPath = pdf.path;
+    let html = "";
+    for (let i = 1; i <= pdf.pageCount; i++) {
+      const act = i === pdf.page ? " active" : "";
+      const thumbUrl = pdfPageUrl(i, 0.32);
+      html += `
+        <button class="pdf-thumb-item${act}" data-pdf-thumb="${i}" type="button" title="Ir a página ${i}">
+          <img class="pdf-thumb-img" loading="lazy" decoding="async" src="${escapeHtml(thumbUrl)}" alt="Página ${i}" />
+          <span class="pdf-thumb-num mono">${i}</span>
+        </button>`;
+    }
+    list.innerHTML = html;
+  }
+
+  function togglePdfThumbs(force = null) {
+    if (state.viewerDesc?.kind !== "pdf") return;
+    state.viewerPdf.thumbsOpen = force == null ? !state.viewerPdf.thumbsOpen : !!force;
+    updateViewerToolbar();
+    renderPdfThumbs();
+    if (state.viewerPdf.fitMode) {
+      requestAnimationFrame(() => applyPdfDisplaySize());
+    }
+  }
+
+  function togglePdfSearch(force = null) {
+    if (state.viewerDesc?.kind !== "pdf") return;
+    state.viewerPdf.searchOpen = force == null ? !state.viewerPdf.searchOpen : !!force;
+    $("pdf-search-bar").hidden = !state.viewerPdf.searchOpen;
+    updateViewerToolbar();
+    if (state.viewerPdf.searchOpen) {
+      requestAnimationFrame(() => {
+        $("pdf-search-input").focus();
+        $("pdf-search-input").select();
+      });
+    }
+  }
+
+  function renderPdfSearchResults() {
+    const pdf = state.viewerPdf;
+    const ul = $("pdf-search-results");
+    const cnt = $("pdf-search-count");
+    if (!pdf.searchQuery) {
+      cnt.textContent = "";
+      ul.hidden = true;
+      ul.innerHTML = "";
+      return;
+    }
+    const totalMatches = pdf.searchHits.reduce((acc, h) => acc + (h.count || 1), 0);
+    cnt.textContent = pdf.searchHits.length
+      ? `${pdf.searchIdx + 1}/${pdf.searchHits.length} (${totalMatches})`
+      : "0";
+    ul.hidden = pdf.searchHits.length === 0;
+    ul.innerHTML = pdf.searchHits
+      .map((h, i) => `
+        <li>
+          <button class="pdf-search-hit${i === pdf.searchIdx ? " active" : ""}" data-pdf-hit="${i}" type="button">
+            <span class="pdf-search-hit-page mono">Pág. ${h.page} · ${h.count} coinc.</span>
+            <span class="pdf-search-hit-snip">${escapeHtml(h.snippet)}</span>
+          </button>
+        </li>`)
+      .join("");
+  }
+
+  async function runPdfSearch(query) {
+    const pdf = state.viewerPdf;
+    if (!pdf.path || !invoke) return [];
+    const q = String(query || "").trim();
+    pdf.searchQuery = q;
+    if (!q) {
+      pdf.searchHits = [];
+      pdf.searchIdx = -1;
+      renderPdfSearchResults();
+      return [];
+    }
+    try {
+      const hits = await invoke("search_pdf_text", { path: pdf.path, query: q });
+      pdf.searchHits = hits || [];
+      pdf.searchIdx = pdf.searchHits.length ? 0 : -1;
+      renderPdfSearchResults();
+      if (pdf.searchHits.length) {
+        await renderPdfPage(pdf.searchHits[0].page);
+      } else {
+        showViewerHud("Sin coincidencias en el PDF");
+      }
+      return pdf.searchHits;
+    } catch (err) {
+      showToast(String(err), "err");
+      return [];
+    }
+  }
+
+  async function pdfSearchStep(delta) {
+    const pdf = state.viewerPdf;
+    if (!pdf.searchHits.length) return;
+    pdf.searchIdx = (pdf.searchIdx + delta + pdf.searchHits.length) % pdf.searchHits.length;
+    renderPdfSearchResults();
+    await renderPdfPage(pdf.searchHits[pdf.searchIdx].page);
+  }
+
+  async function exportCurrentPdfPage() {
+    const pdf = state.viewerPdf;
+    if (!pdf.path || !invoke) return;
+    try {
+      const out = await invoke("export_pdf_page_png", {
+        path: pdf.path,
+        page: pdf.page,
+        scale: 2.0,
+        output: null,
+      });
+      showToast(`Página ${pdf.page} exportada a PNG`, "ok");
+      showViewerHud(`PNG guardado: ${tabDisplayTitle(out)}`);
+    } catch (err) {
+      showToast(String(err), "err");
+    }
+  }
+
+  async function editCurrentPdfInTool() {
+    const pdf = state.viewerPdf;
+    if (!pdf.path) return;
+    const p = pdf.path;
+    setView("pdf");
+    if (!state.pdfList.some((x) => x.path.toLowerCase() === p.toLowerCase())) {
+      await addPdfFiles([p]);
+    }
+  }
+
   function verifyVideoFrameAndMark(videoEl, reqId, desc, onReady = null) {
     const checkFrame = () => {
       if (state.viewerReqId !== reqId) return;
@@ -1621,10 +2011,12 @@
     const vidEl = $("viewer-video");
     const audWrap = $("viewer-audio-wrap");
     const audEl = $("viewer-audio");
+    const pdfWrap = $("viewer-pdf-wrap");
     const cloudEl = $("viewer-cloud-notice");
 
     // Pausa mutua y limpieza limpia del medio previo
     stopAudioRaf();
+    clearTimeout(state.viewerPdf.renderTimer);
     if (state.viewerAudio.decodeAbort) {
       state.viewerAudio.decodeAbort.abort();
       state.viewerAudio.decodeAbort = null;
@@ -1644,6 +2036,9 @@
     gridEl.hidden = true;
     vidEl.hidden = true;
     audWrap.hidden = true;
+    if (pdfWrap) pdfWrap.hidden = true;
+    $("pdf-search-bar").hidden = true;
+    $("pdf-thumbs-drawer").hidden = true;
     cloudEl.hidden = true;
 
     const p = state.viewerPhoto;
@@ -1678,6 +2073,39 @@
       cloudEl.hidden = false;
       $("viewer-cloud-msg").textContent = `«${desc.name}» está solo en la nube (OneDrive CLOUD_ONLY). Navaja no lo descarga para vista previa.`;
       updateTopbar();
+      return desc;
+    }
+
+    if (desc.kind === "pdf" && desc.pdf_page_base_url) {
+      const pdf = state.viewerPdf;
+      pdf.page = 1;
+      pdf.pageCount = Math.max(1, desc.page_count || 1);
+      pdf.scale = 1.25;
+      pdf.renderedScale = 0;
+      pdf.fitMode = true;
+      pdf.darkPaper = false;
+      pdf.thumbsOpen = false;
+      pdf.thumbsRenderedPath = null;
+      pdf.searchOpen = false;
+      pdf.searchQuery = "";
+      pdf.searchHits = [];
+      pdf.searchIdx = -1;
+      pdf.baseUrl = desc.pdf_page_base_url;
+      pdf.path = desc.path;
+      pdf.baseW = 0;
+      pdf.baseH = 0;
+      $("pdf-search-input").value = "";
+      $("pdf-search-results").hidden = true;
+      $("pdf-search-results").innerHTML = "";
+      $("pdf-search-count").textContent = "";
+      pdfWrap.classList.remove("pdf-dark");
+      pdfWrap.hidden = false;
+      updateTopbar();
+      updateViewerToolbar();
+      await renderPdfPage(1, { initial, fitMode: true });
+      if (state.viewerReqId === reqId) {
+        await painted();
+      }
       return desc;
     }
 
@@ -1840,7 +2268,7 @@
     const tab = activeTab();
     if (entry.is_dir) {
       await loadTabDirectory(tab, entry.full_path);
-    } else if (entry.kind === "image" || entry.kind === "video" || entry.kind === "audio") {
+    } else if (entry.kind === "image" || entry.kind === "video" || entry.kind === "audio" || entry.kind === "pdf") {
       try {
         await openInViewer(entry.full_path);
       } catch (err) {
@@ -1867,7 +2295,11 @@
   async function sendSelectedToConvert() {
     const tab = activeTab();
     const paths = getSelectedEntries(tab)
-      .filter((e) => !e.is_dir && (e.kind === "image" || e.kind === "video"))
+      .filter((e) => !e.is_dir && (
+        e.kind === "image" ||
+        e.kind === "video" ||
+        ["csv", "tsv", "json", "md", "markdown", "html", "htm", "txt", "zip"].includes(e.ext)
+      ))
       .map((e) => e.full_path);
     if (!paths.length) return;
     setView("convert");
@@ -1887,9 +2319,14 @@
   // ========= CONVERTIR =========
   function currentTargetLabel() {
     if (state.mode === "image") return state.imageFormat.toUpperCase();
+    if (state.mode === "data") return state.dataFormat.toUpperCase();
+    if (state.mode === "doc") return state.docFormat.toUpperCase();
+    if (state.mode === "zip") return state.zipOp === "extract" ? "EXTRAER" : "ZIP";
     const custom = $("vid-custom-mb").value.trim();
     const limitLabel = custom ? `${custom} MB` : state.videoPreset.toUpperCase();
-    return state.videoFormat === "gif" ? `GIF · ${limitLabel}` : limitLabel;
+    return state.videoFormat === "mp4"
+      ? limitLabel
+      : `${state.videoFormat.toUpperCase()} · ${limitLabel}`;
   }
 
   function setMode(mode) {
@@ -1899,9 +2336,20 @@
     });
     $("inspector-image").hidden = mode !== "image";
     $("inspector-video").hidden = mode !== "video";
-    $("run-action-btn").textContent = mode === "image" ? "Convertir lote" : "Encoger vídeo";
+    $("inspector-data").hidden = mode !== "data";
+    $("inspector-doc").hidden = mode !== "doc";
+    $("inspector-zip").hidden = mode !== "zip";
+    $("run-action-btn").textContent =
+      mode === "image" ? "Convertir lote" :
+      mode === "video" ? "Encoger vídeo" :
+      mode === "data" ? "Convertir datos" :
+      mode === "doc" ? "Convertir documentos" :
+      state.zipOp === "extract" ? "Extraer ZIP" : "Crear ZIP";
     if (mode === "video" && !state.capabilitiesLoaded) {
       loadSystemStatus();
+    }
+    if (mode === "video" && state.system) {
+      $("ffmpeg-missing-banner").hidden = !!state.system.ffmpeg;
     }
     renderQueue();
   }
@@ -1928,15 +2376,25 @@
       const probed = await invoke("probe_files", { paths: fresh });
       let sawVideo = false;
       let sawImage = false;
+      let sawData = false;
+      let sawDoc = false;
+      let sawZip = false;
       for (const item of probed) {
         if (state.queue.some(q => q.path.toLowerCase() === item.path.toLowerCase())) continue;
+        const ext = (item.ext || "").toLowerCase();
         if (item.kind === "video") sawVideo = true;
-        if (item.kind === "image") sawImage = true;
+        else if (item.kind === "image") sawImage = true;
+        else if (["csv", "tsv", "json"].includes(ext)) sawData = true;
+        else if (["md", "markdown", "html", "htm", "txt"].includes(ext)) sawDoc = true;
+        else if (ext === "zip") sawZip = true;
+
         let meta = item.human_size;
         if (item.image) meta = `${item.image.width}×${item.image.height} · ${item.human_size}`;
         else if (item.video) {
           const v = item.video;
           meta = `${v.width}×${v.height} · ${v.fps.toFixed(0)} fps · ${v.duration_secs.toFixed(1)} s · ${item.human_size}${v.is_hdr ? " · HDR" : ""}`;
+        } else if (item.table) {
+          meta = `${item.table.rows} filas × ${item.table.columns} col. · ${item.human_size}`;
         } else if (item.error) meta = item.error;
 
         state.queue.push({
@@ -1952,8 +2410,17 @@
           detail: item.error || "",
         });
       }
-      if (sawVideo && !sawImage) setMode("video");
-      else if (sawImage && !sawVideo) setMode("image");
+      if (sawVideo && !sawImage && !sawData && !sawDoc && !sawZip) setMode("video");
+      else if (sawImage && !sawVideo && !sawData && !sawDoc && !sawZip) setMode("image");
+      else if (sawData && !sawImage && !sawVideo && !sawDoc && !sawZip) setMode("data");
+      else if (sawDoc && !sawImage && !sawVideo && !sawData && !sawZip) setMode("doc");
+      else if (sawZip && !sawImage && !sawVideo && !sawData && !sawDoc) {
+        state.zipOp = "extract";
+        document.querySelectorAll("#zip-op-segmented .seg").forEach((b) => {
+          b.classList.toggle("active", b.dataset.zipop === state.zipOp);
+        });
+        setMode("zip");
+      }
       renderQueue();
     } catch (err) {
       showToast(String(err), "err");
@@ -2002,15 +2469,55 @@
       .join("");
   }
 
+  function startBatchProgress(label) {
+    clearInterval(state.batchTimerId);
+    state.batchStartedAt = performance.now();
+    state.lastOutputs = [];
+    $("convert-progress-bar").hidden = false;
+    $("conv-prog-fill").style.width = "18%";
+    $("conv-copy-all-btn").hidden = true;
+    $("conv-prog-text").textContent = `${label} · 0,0 s`;
+    state.batchTimerId = setInterval(() => {
+      const sec = ((performance.now() - state.batchStartedAt) / 1000).toFixed(1).replace(".", ",");
+      const curW = parseFloat($("conv-prog-fill").style.width) || 18;
+      $("conv-prog-fill").style.width = `${Math.min(92, curW + 4)}%`;
+      $("conv-prog-text").textContent = `${label} · ${sec} s`;
+    }, 180);
+  }
+
+  function finishBatchProgress(totalIn, totalOut, outputs, elapsedMs) {
+    clearInterval(state.batchTimerId);
+    state.batchTimerId = 0;
+    state.lastOutputs = outputs;
+    $("conv-prog-fill").style.width = "100%";
+    let savings = "";
+    if (totalIn > 0 && totalOut > 0) {
+      const diff = totalIn - totalOut;
+      const pct = Math.round((Math.abs(diff) / totalIn) * 100);
+      savings = diff >= 0
+        ? ` · ${formatBytes(totalIn)} → ${formatBytes(totalOut)} (−${pct}%)`
+        : ` · ${formatBytes(totalIn)} → ${formatBytes(totalOut)} (+${pct}%)`;
+    }
+    $("conv-prog-text").textContent = `Completado en ${formatMs(elapsedMs)}${savings}`;
+    $("conv-copy-all-btn").hidden = outputs.length === 0;
+  }
+
   async function runActiveBatch() {
     if (state.busy || !state.queue.length) return;
     state.busy = true;
+    const runningLabel =
+      state.mode === "image" ? "Convirtiendo imágenes (SIMD)" :
+      state.mode === "video" ? "Encogiendo vídeo" :
+      state.mode === "data" ? "Convirtiendo datos" :
+      state.mode === "doc" ? "Convirtiendo documentos" :
+      state.zipOp === "extract" ? "Extrayendo ZIP" : "Creando ZIP";
     state.queue.forEach((item) => {
       item.status = "running";
-      item.detail = state.mode === "image" ? "Convirtiendo (SIMD)..." : "Ajustando bitrate...";
+      item.detail = `${runningLabel}...`;
     });
     $("batch-timing").hidden = true;
     $("batch-summary").hidden = true;
+    startBatchProgress(runningLabel);
     renderQueue();
 
     const paths = state.queue.map((q) => q.path);
@@ -2025,12 +2532,18 @@
           outputDir: $("img-outdir").value.trim() || null,
           overwrite: $("img-overwrite").checked,
         });
+        let totalIn = 0;
+        let totalOut = 0;
+        const outputs = [];
         res.items.forEach((r, i) => {
           const item = state.queue[i];
           if (!item) return;
           if (r.status === "done") {
             item.status = "done";
             item.output = r.output;
+            if (r.output) outputs.push(r.output);
+            totalIn += r.input_bytes || 0;
+            totalOut += r.output_bytes || 0;
             const pct = r.input_bytes ? Math.round(((r.output_bytes ?? 0) / r.input_bytes) * 100) : 100;
             item.detail = `${formatBytes(r.input_bytes)} → ${formatBytes(r.output_bytes)} (${pct}%)`;
           } else {
@@ -2038,6 +2551,7 @@
             item.detail = r.error || "Error al convertir";
           }
         });
+        finishBatchProgress(totalIn, totalOut, outputs, res.elapsed_ms);
         $("batch-timing").textContent = formatMs(res.elapsed_ms);
         $("batch-timing").hidden = false;
         const okCount = res.items.filter((i) => i.status === "done").length;
@@ -2045,7 +2559,7 @@
         $("batch-summary").className = `badge ${res.ok ? "ok" : "err"}`;
         $("batch-summary").hidden = false;
         showToast(res.ok ? `Lote completado en ${formatMs(res.elapsed_ms)}` : "Lote terminado con avisos", res.ok ? "ok" : "err");
-      } else {
+      } else if (state.mode === "video") {
         const presetOrMb = $("vid-custom-mb").value.trim() || state.videoPreset;
         const res = await invoke("shrink_videos", {
           paths,
@@ -2056,24 +2570,32 @@
           outputDir: $("vid-outdir").value.trim() || null,
           autoCopy: $("vid-autocopy").checked,
         });
+        let totalIn = 0;
+        let totalOut = 0;
+        const outputs = [];
         res.items.forEach((r, i) => {
           const item = state.queue[i];
           if (!item) return;
           if (r.status === "done") {
             item.status = "done";
             item.output = r.output;
+            if (r.output) outputs.push(r.output);
+            totalIn += r.input_bytes || 0;
+            totalOut += r.output_bytes || 0;
             const flags = [
               r.fast_remux ? "remux" : r.encoder,
               r.target_fps ? `${r.target_fps} fps` : null,
               r.hdr_to_sdr ? "HDR→SDR" : null,
               `${r.elapsed_ms} ms`,
             ].filter(Boolean).join(" · ");
-            item.detail = `${formatBytes(r.input_bytes)} → ${formatBytes(r.output_bytes)} · ${flags}`;
+            const pct = r.input_bytes ? Math.round(((r.output_bytes ?? 0) / r.input_bytes) * 100) : 100;
+            item.detail = `${formatBytes(r.input_bytes)} → ${formatBytes(r.output_bytes)} (${pct}%) · ${flags}`;
           } else {
             item.status = "error";
             item.detail = r.error || "Error al encoger";
           }
         });
+        finishBatchProgress(totalIn, totalOut, outputs, res.elapsed_ms);
         $("batch-timing").textContent = formatMs(res.elapsed_ms);
         $("batch-timing").hidden = false;
         const okCount = res.items.filter((i) => i.status === "done").length;
@@ -2088,11 +2610,91 @@
             : "El lote terminó con errores",
           res.ok ? "ok" : "err"
         );
+      } else if (state.mode === "data" || state.mode === "doc") {
+        const isDoc = state.mode === "doc";
+        const res = await invoke("convert_data_files", {
+          paths,
+          format: isDoc ? state.docFormat : state.dataFormat,
+          kind: state.mode,
+          outputDir: $(isDoc ? "doc-outdir" : "data-outdir").value.trim() || null,
+          overwrite: $(isDoc ? "doc-overwrite" : "data-overwrite").checked,
+        });
+        let totalIn = 0;
+        let totalOut = 0;
+        const outputs = [];
+        res.items.forEach((r, i) => {
+          const item = state.queue[i];
+          if (!item) return;
+          if (r.status === "done") {
+            item.status = "done";
+            item.output = r.output;
+            if (r.output) outputs.push(r.output);
+            totalIn += r.input_bytes || 0;
+            totalOut += r.output_bytes || 0;
+            item.detail = `${formatBytes(r.input_bytes)} → ${formatBytes(r.output_bytes)}`;
+          } else {
+            item.status = "error";
+            item.detail = r.error || "Error al convertir";
+          }
+        });
+        finishBatchProgress(totalIn, totalOut, outputs, res.elapsed_ms);
+        $("batch-timing").textContent = formatMs(res.elapsed_ms);
+        $("batch-timing").hidden = false;
+        const okCount = res.items.filter((i) => i.status === "done").length;
+        $("batch-summary").textContent = `${okCount}/${res.items.length} listas`;
+        $("batch-summary").className = `badge ${res.ok ? "ok" : "err"}`;
+        $("batch-summary").hidden = false;
+        showToast(res.ok ? `Conversión completada en ${formatMs(res.elapsed_ms)}` : "Lote terminado con avisos", res.ok ? "ok" : "err");
+      } else if (state.mode === "zip") {
+        const explicitOut = $("zip-output-path").value.trim() || null;
+        if (state.zipOp === "create") {
+          const res = await invoke("zip_create_cmd", { paths, output: explicitOut });
+          state.queue.forEach((item) => {
+            item.status = "done";
+            item.output = res.output;
+            item.detail = `Empaquetado en ${tabDisplayTitle(res.output)} (${formatBytes(res.output_bytes)})`;
+          });
+          finishBatchProgress(res.input_bytes, res.output_bytes, [res.output], res.elapsed_ms);
+          $("batch-timing").textContent = formatMs(res.elapsed_ms);
+          $("batch-timing").hidden = false;
+          $("batch-summary").textContent = `${res.files} archivo(s) → ZIP`;
+          $("batch-summary").className = "badge ok";
+          $("batch-summary").hidden = false;
+          showToast(`ZIP creado (${formatBytes(res.output_bytes)}) en ${res.elapsed_ms} ms`, "ok");
+        } else {
+          const outputs = [];
+          let totalMs = 0;
+          let okCount = 0;
+          for (const item of state.queue) {
+            try {
+              const res = await invoke("zip_extract_cmd", { path: item.path, outputDir: explicitOut });
+              item.status = "done";
+              item.output = res.output_dir;
+              outputs.push(res.output_dir);
+              totalMs += res.elapsed_ms;
+              okCount++;
+              item.detail = `${res.files} archivo(s) extraídos (${formatBytes(res.bytes)})`;
+            } catch (e) {
+              item.status = "error";
+              item.detail = String(e);
+            }
+          }
+          finishBatchProgress(0, 0, outputs, totalMs);
+          $("batch-timing").textContent = formatMs(totalMs);
+          $("batch-timing").hidden = false;
+          $("batch-summary").textContent = `${okCount}/${state.queue.length} extraídos`;
+          $("batch-summary").className = `badge ${okCount === state.queue.length ? "ok" : "err"}`;
+          $("batch-summary").hidden = false;
+          showToast(`Extracción ZIP completada (${okCount}/${state.queue.length})`, okCount === state.queue.length ? "ok" : "err");
+        }
       }
     } catch (err) {
+      clearInterval(state.batchTimerId);
+      state.batchTimerId = 0;
       state.queue.forEach((item) => {
         if (item.status === "running") { item.status = "error"; item.detail = String(err); }
       });
+      $("conv-prog-text").textContent = String(err);
       showToast(String(err), "err");
     } finally {
       state.busy = false;
@@ -2239,6 +2841,14 @@
     $("video-preset-chips").innerHTML = b.video_presets
       .map((p) => `<button class="chip ${p.id === state.videoPreset ? "active" : ""}" data-vpreset="${p.id}" type="button">${escapeHtml(p.label)} · ${p.mb} MB</button>`)
       .join("");
+    const dataTargets = b.data_targets || ["csv", "json", "tsv", "md", "html"];
+    $("data-format-chips").innerHTML = dataTargets
+      .map((fmt) => `<button class="chip ${fmt === state.dataFormat ? "active" : ""}" data-dfmt="${fmt}" type="button">${fmt.toUpperCase()}</button>`)
+      .join("");
+    const docTargets = b.doc_targets || ["html", "md", "txt"];
+    $("doc-format-chips").innerHTML = docTargets
+      .map((fmt) => `<button class="chip ${fmt === state.docFormat ? "active" : ""}" data-docfmt="${fmt}" type="button">${fmt.toUpperCase()}</button>`)
+      .join("");
     $("sys-env-kv").innerHTML = [
       ["Aplicación", `Navaja Desktop v${b.app_version}`],
       ["Compilador", b.rust_version],
@@ -2290,6 +2900,9 @@
       $("sys-version-badge").textContent = `v${s.app_version}`;
       $("rail-gpu-dot").className = `status-dot ${s.gpu_encoder ? "ok" : ""}`;
       $("rail-status-text").textContent = s.gpu_encoder ? s.gpu_encoder : `${s.cpu_threads} hilos CPU`;
+      if ($("ffmpeg-missing-banner")) {
+        $("ffmpeg-missing-banner").hidden = !!s.ffmpeg;
+      }
 
       $("sys-env-kv").innerHTML = [
         ["Aplicación", `Navaja Desktop v${s.app_version}`],
@@ -2301,8 +2914,9 @@
 
       $("sys-media-kv").innerHTML = [
         ["Imagen", "zune-png + jpeg-encoder SIMD + fast_image_resize (EXIF)"],
-        ["PDF", s.pdf_ready ? "lopdf nativo (unir · extraer · rotar)" : "No disponible"],
-        ["FFmpeg / FFprobe", `${s.ffmpeg ? "Sí" : "No"} / ${s.ffprobe ? "Sí" : "No"}`],
+        ["PDF", s.pdf_ready ? "hayro (lector puro Rust) + lopdf (unir · extraer · rotar · buscar)" : "No disponible"],
+        ["Datos / Doc / ZIP", "RFC-4180 · Markdown/HTML · zip DEFLATE puro Rust (sin zip-slip)"],
+        ["FFmpeg / FFprobe", `${s.ffmpeg ? "Sí" : "No (opcional, solo encoger vídeo)"} / ${s.ffprobe ? "Sí" : "No"}`],
         ["GPU H.264", s.gpu_label || "CPU (libx264)"],
         ["Windows nativo", "FindFirstFileExW · CLOUD_ONLY · SHFileOperationW · CF_HDROP"],
       ].map(([k, v]) => `<dt>${k}</dt><dd class="mono">${escapeHtml(v)}</dd>`).join("");
@@ -2310,6 +2924,8 @@
       $("sys-formats-kv").innerHTML = [
         ["Imagen", s.image_targets.map((x) => x.toUpperCase()).join(" · ")],
         ["Vídeo", s.video_formats.map((x) => x.toUpperCase()).join(" · ")],
+        ["Datos", (s.data_targets || []).map((x) => x.toUpperCase()).join(" · ")],
+        ["Documentos", (s.doc_targets || []).map((x) => x.toUpperCase()).join(" · ")],
         ["Presets MB", s.video_presets.map((p) => `${p.label} (${p.mb} MB)`).join(" · ")],
       ].map(([k, v]) => `<dt>${k}</dt><dd class="mono">${escapeHtml(v)}</dd>`).join("");
     } catch (err) {
@@ -2698,6 +3314,8 @@
       else if (act === "reveal") actionRevealEntry(focused);
       else if (act === "convert") sendSelectedToConvert();
       else if (act === "pdf") sendSelectedToPdf();
+      else if (act === "zip-create") actionZipCreateSelected();
+      else if (act === "zip-extract") actionZipExtractSelected();
       else if (act === "copy") actionCopySelected();
       else if (act === "rename") actionRenameSelected();
       else if (act === "trash") actionTrashSelected();
@@ -2714,6 +3332,8 @@
     $("fx-quicklook-btn").addEventListener("click", toggleQuickLook);
     $("fx-send-convert-btn").addEventListener("click", sendSelectedToConvert);
     $("fx-send-pdf-btn").addEventListener("click", sendSelectedToPdf);
+    $("fx-zip-create-btn").addEventListener("click", actionZipCreateSelected);
+    $("fx-zip-extract-btn").addEventListener("click", actionZipExtractSelected);
 
     $("detail-open-btn").addEventListener("click", () => {
       const tab = activeTab();
@@ -2752,6 +3372,37 @@
       document.querySelectorAll("#image-format-chips .chip").forEach((c) => c.classList.toggle("active", c === chip));
       renderQueue();
     });
+    $("data-format-chips").addEventListener("click", (e) => {
+      const chip = e.target.closest("[data-dfmt]");
+      if (!chip) return;
+      state.dataFormat = chip.dataset.dfmt;
+      document.querySelectorAll("#data-format-chips .chip").forEach((c) => c.classList.toggle("active", c === chip));
+      renderQueue();
+    });
+    $("doc-format-chips").addEventListener("click", (e) => {
+      const chip = e.target.closest("[data-docfmt]");
+      if (!chip) return;
+      state.docFormat = chip.dataset.docfmt;
+      document.querySelectorAll("#doc-format-chips .chip").forEach((c) => c.classList.toggle("active", c === chip));
+      renderQueue();
+    });
+    document.querySelectorAll("#zip-op-segmented .seg").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.zipOp = btn.dataset.zipop;
+        document.querySelectorAll("#zip-op-segmented .seg").forEach((b) => b.classList.toggle("active", b === btn));
+        $("run-action-btn").textContent = state.zipOp === "extract" ? "Extraer ZIP" : "Crear ZIP";
+        renderQueue();
+      });
+    });
+    $("conv-copy-all-btn").addEventListener("click", async () => {
+      if (!state.lastOutputs.length || !invoke) return;
+      try {
+        await invoke("copy_to_clipboard", { paths: state.lastOutputs });
+        showToast(`${state.lastOutputs.length} resultado(s) copiados (CF_HDROP)`, "ok");
+      } catch (err) {
+        showToast(String(err), "err");
+      }
+    });
     $("video-preset-chips").addEventListener("click", (e) => {
       const chip = e.target.closest("[data-vpreset]");
       if (!chip) return;
@@ -2785,8 +3436,10 @@
     $("clear-queue-btn").addEventListener("click", () => {
       if (state.busy) return;
       state.queue = [];
+      state.lastOutputs = [];
       $("batch-timing").hidden = true;
       $("batch-summary").hidden = true;
+      $("convert-progress-bar").hidden = true;
       renderQueue();
     });
     $("queue-list").addEventListener("click", async (e) => {
@@ -3031,6 +3684,76 @@
     $("vt-focus").addEventListener("click", () => setViewerFocus(!state.viewerFocus));
     $("vt-trash").addEventListener("click", () => trashCurrentViewerItem());
 
+    // Controles del Lector de PDF integrado
+    $("vt-pdf-prev").addEventListener("click", () => renderPdfPage(state.viewerPdf.page - 1));
+    $("vt-pdf-next").addEventListener("click", () => renderPdfPage(state.viewerPdf.page + 1));
+    $("vt-pdf-page-input").addEventListener("change", (e) => {
+      renderPdfPage(Number(e.target.value) || 1);
+    });
+    $("vt-pdf-page-input").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        renderPdfPage(Number(e.target.value) || 1);
+        e.target.blur();
+      }
+    });
+    $("vt-pdf-zoom-in").addEventListener("click", () => setPdfZoom(state.viewerPdf.scale * 1.25));
+    $("vt-pdf-zoom-out").addEventListener("click", () => setPdfZoom(state.viewerPdf.scale / 1.25));
+    $("vt-pdf-fit").addEventListener("click", () => {
+      state.viewerPdf.fitMode = true;
+      applyPdfDisplaySize();
+      schedulePdfSharpRerender();
+      showViewerHud("PDF: ajustar");
+    });
+    $("vt-pdf-100").addEventListener("click", () => {
+      setPdfZoom(1.0);
+      showViewerHud("PDF: 100%");
+    });
+    $("vt-pdf-theme").addEventListener("click", () => togglePdfTheme());
+    $("vt-pdf-search").addEventListener("click", () => togglePdfSearch());
+    $("vt-pdf-thumbs").addEventListener("click", () => togglePdfThumbs());
+    $("vt-pdf-export").addEventListener("click", () => exportCurrentPdfPage());
+    $("vt-pdf-edit").addEventListener("click", () => editCurrentPdfInTool());
+    $("pdf-thumbs-close").addEventListener("click", () => togglePdfThumbs(false));
+    $("pdf-thumbs-list").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-pdf-thumb]");
+      if (btn) renderPdfPage(Number(btn.dataset.pdfThumb));
+    });
+    $("pdf-search-close").addEventListener("click", () => togglePdfSearch(false));
+    $("pdf-search-prev").addEventListener("click", () => pdfSearchStep(-1));
+    $("pdf-search-next").addEventListener("click", () => pdfSearchStep(1));
+    $("pdf-search-input").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const val = e.target.value.trim();
+        if (val && val === state.viewerPdf.searchQuery && state.viewerPdf.searchHits.length) {
+          pdfSearchStep(e.shiftKey ? -1 : 1);
+        } else {
+          runPdfSearch(val);
+        }
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        togglePdfSearch(false);
+      }
+    });
+    $("pdf-search-results").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-pdf-hit]");
+      if (!btn) return;
+      const idx = Number(btn.dataset.pdfHit);
+      const hit = state.viewerPdf.searchHits[idx];
+      if (!hit) return;
+      state.viewerPdf.searchIdx = idx;
+      renderPdfSearchResults();
+      renderPdfPage(hit.page);
+    });
+    $("pdf-canvas-wrap").addEventListener("wheel", (e) => {
+      if (state.view !== "viewer" || state.viewerDesc?.kind !== "pdf") return;
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      const factor = Math.exp(-e.deltaY * 0.002);
+      setPdfZoom(state.viewerPdf.scale * factor, e.clientX, e.clientY);
+    }, { passive: false });
+
     // Gestos de foto en #viewer-stage (rueda zoom hacia cursor hasta 128×, pan, cuentagotas, doble clic)
     stageEl.addEventListener("wheel", (e) => {
       if (state.view !== "viewer" || !state.viewerDesc || state.viewerDesc.cloud_only) return;
@@ -3213,17 +3936,71 @@
         if (e.key === "2") { e.preventDefault(); setView("convert"); return; }
         if (e.key === "3") { e.preventDefault(); setView("pdf"); return; }
         if (e.key === "4") { e.preventDefault(); setView("system"); return; }
+        if (e.key.toLowerCase() === "f" && state.view === "viewer" && state.viewerDesc?.kind === "pdf") {
+          e.preventDefault();
+          togglePdfSearch(true);
+          return;
+        }
       }
 
-      // Atajos del Visor (Foto / Audio / Vídeo)
+      // Atajos del Visor (Foto / Audio / Vídeo / PDF)
       if (state.view === "viewer" && !inInput && !e.ctrlKey && !e.altKey && !e.metaKey) {
         const kind = state.viewerDesc?.kind;
         const keyLow = e.key.toLowerCase();
 
         if (e.key === "Escape") {
+          if (kind === "pdf" && state.viewerPdf.searchOpen) { e.preventDefault(); togglePdfSearch(false); return; }
           if (state.viewerPhoto.eyedropper) { e.preventDefault(); toggleEyedropper(false); return; }
           if (state.viewerFocus) { e.preventDefault(); setViewerFocus(false); return; }
           if (state.viewerQueueOpen) { e.preventDefault(); toggleViewerQueue(false); return; }
+          return;
+        }
+
+        if (kind === "pdf") {
+          if (e.key === "ArrowLeft" || e.key === "PageUp") {
+            e.preventDefault();
+            renderPdfPage(state.viewerPdf.page - 1);
+            return;
+          }
+          if (e.key === "ArrowRight" || e.key === "PageDown") {
+            e.preventDefault();
+            renderPdfPage(state.viewerPdf.page + 1);
+            return;
+          }
+          if (e.key === "+" || e.key === "=") {
+            e.preventDefault();
+            setPdfZoom(state.viewerPdf.scale * 1.25);
+            return;
+          }
+          if (e.key === "-" || e.key === "_") {
+            e.preventDefault();
+            setPdfZoom(state.viewerPdf.scale / 1.25);
+            return;
+          }
+          if (e.key === "0") {
+            e.preventDefault();
+            state.viewerPdf.fitMode = true;
+            applyPdfDisplaySize();
+            schedulePdfSharpRerender();
+            showViewerHud("PDF: ajustar");
+            return;
+          }
+          if (e.key === "1") {
+            e.preventDefault();
+            setPdfZoom(1.0);
+            showViewerHud("PDF: 100%");
+            return;
+          }
+          if (keyLow === "t") {
+            e.preventDefault();
+            togglePdfTheme();
+            return;
+          }
+          if (keyLow === "f") {
+            e.preventDefault();
+            setViewerFocus(!state.viewerFocus);
+            return;
+          }
           return;
         }
         if (e.key === "ArrowLeft") {
@@ -3434,6 +4211,8 @@
         else applyPhotoTransform();
       } else if (state.viewerDesc?.kind === "audio") {
         drawAudioWaveform();
+      } else if (state.viewerDesc?.kind === "pdf" && state.viewerPdf.fitMode) {
+        applyPdfDisplaySize();
       }
     };
     window.addEventListener("resize", () => {
@@ -3477,6 +4256,12 @@
     setViewerFocus,
     toggleViewerQueue,
     stepVideoFrame,
+    renderPdfPage,
+    setPdfZoom,
+    togglePdfTheme,
+    togglePdfThumbs,
+    runPdfSearch,
+    exportCurrentPdfPage,
     runDeepSearch: (q) => runDeepSearch(activeTab(), q),
     invoke: (cmd, args) => invoke(cmd, args),
   };

@@ -23,6 +23,7 @@ navaja-image.workspace = true
 navaja-media.workspace = true
 navaja-video.workspace = true
 navaja-pdf.workspace = true
+navaja-convert.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [

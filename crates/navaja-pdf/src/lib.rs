@@ -1,14 +1,256 @@
+use hayro::hayro_interpret::InterpreterSettings;
+use hayro::hayro_syntax::Pdf;
+use hayro::vello_cpu::color::palette::css::WHITE;
+use hayro::{PixmapSettings, RenderCache, RenderSettings, render};
 use lopdf::{Dictionary, Document, Object, ObjectId};
 use navaja_core::parse_pages;
+use navaja_fs::is_cloud_only;
 use serde::Serialize;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap, VecDeque},
     fs,
     io::{self, BufWriter, Write},
     path::{Path, PathBuf},
-    time::Instant,
+    sync::{Arc, Mutex, OnceLock},
+    time::{Instant, UNIX_EPOCH},
 };
 use tempfile::NamedTempFile;
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct PdfSearchMatch {
+    pub page: u32,
+    pub snippet: String,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct PdfCacheKey {
+    path: PathBuf,
+    size: u64,
+    mtime_ms: i64,
+}
+
+#[derive(Default)]
+struct ParsedPdfCache {
+    map: HashMap<PdfCacheKey, Arc<Pdf>>,
+    order: VecDeque<PdfCacheKey>,
+}
+
+const PDF_PARSE_CACHE_CAP: usize = 6;
+
+fn parsed_pdf_cache() -> &'static Mutex<ParsedPdfCache> {
+    static CACHE: OnceLock<Mutex<ParsedPdfCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(ParsedPdfCache::default()))
+}
+
+fn ensure_local_pdf(path: &Path) -> io::Result<()> {
+    if is_cloud_only(path) {
+        return Err(io::Error::other(
+            "Archivo solo en la nube (OneDrive CLOUD_ONLY): operación PDF omitida.",
+        ));
+    }
+    Ok(())
+}
+
+fn load_hayro_pdf(path: &Path) -> io::Result<Arc<Pdf>> {
+    ensure_local_pdf(path)?;
+    let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let meta = fs::metadata(&canon)?;
+    let size = meta.len();
+    let mtime_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let key = PdfCacheKey {
+        path: canon.clone(),
+        size,
+        mtime_ms,
+    };
+    if let Ok(guard) = parsed_pdf_cache().lock()
+        && let Some(cached) = guard.map.get(&key)
+    {
+        return Ok(Arc::clone(cached));
+    }
+    let bytes = fs::read(&canon)?;
+    let pdf = Arc::new(
+        Pdf::new(bytes)
+            .map_err(|e| io::Error::other(format!("No se pudo interpretar el PDF «{}»: {e:?}", path.display())))?,
+    );
+    if let Ok(mut guard) = parsed_pdf_cache().lock() {
+        if !guard.map.contains_key(&key) {
+            if guard.order.len() >= PDF_PARSE_CACHE_CAP
+                && let Some(old) = guard.order.pop_front()
+            {
+                guard.map.remove(&old);
+            }
+            guard.map.insert(key.clone(), Arc::clone(&pdf));
+            guard.order.push_back(key);
+        }
+    }
+    Ok(pdf)
+}
+
+/// Renderiza una página (1-based) del PDF a PNG RGBA en Rust puro usando `hayro`.
+/// Nunca abre archivos OneDrive `CLOUD_ONLY`.
+pub fn pdf_render_page_png(path: &Path, page_1based: u32, scale: f32) -> io::Result<Vec<u8>> {
+    if page_1based == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "El número de página debe empezar en 1.",
+        ));
+    }
+    let pdf = load_hayro_pdf(path)?;
+    let pages = pdf.pages();
+    let total = pages.len();
+    let idx = (page_1based - 1) as usize;
+    let page = pages.get(idx).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("La página {page_1based} no existe: el PDF tiene {total} página(s)."),
+        )
+    })?;
+
+    let req_scale = if scale.is_finite() {
+        scale.clamp(0.15, 6.0)
+    } else {
+        1.5
+    };
+    let (raw_w, raw_h) = page.render_dimensions();
+    let max_dim = raw_w.max(raw_h).max(1.0);
+    let max_scale = (4096.0 / max_dim).min(6.0);
+    let eff_scale = req_scale.min(max_scale).max(0.15);
+
+    let cache = RenderCache::new();
+    let interpreter_settings = InterpreterSettings::default();
+    let render_settings = RenderSettings::default();
+    let pixmap_settings = PixmapSettings {
+        x_scale: eff_scale,
+        y_scale: eff_scale,
+        bg_color: WHITE,
+    };
+
+    let pixmap = render(
+        page,
+        &cache,
+        &interpreter_settings,
+        &render_settings,
+        &pixmap_settings,
+    );
+    pixmap
+        .into_png()
+        .map_err(|e| io::Error::other(format!("No se pudo codificar la página PDF a PNG: {e}")))
+}
+
+fn normalize_extracted_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_space = false;
+    for ch in raw.chars() {
+        if ch == '\r' {
+            continue;
+        }
+        if ch == '\n' {
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            prev_space = false;
+        } else if ch.is_whitespace() {
+            if !prev_space && !out.is_empty() && !out.ends_with('\n') {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            prev_space = false;
+        }
+    }
+    out.trim().to_owned()
+}
+
+/// Extrae el texto plano de una página (1-based) usando `lopdf`.
+pub fn pdf_extract_text(path: &Path, page_1based: u32) -> io::Result<String> {
+    ensure_local_pdf(path)?;
+    if page_1based == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "El número de página debe empezar en 1.",
+        ));
+    }
+    let doc = Document::load(path)
+        .map_err(|e| io::Error::other(format!("No se pudo leer el PDF «{}»: {e}", path.display())))?;
+    let pages = doc.get_pages();
+    if !pages.contains_key(&page_1based) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "La página {page_1based} no existe: el PDF tiene {} página(s).",
+                pages.len()
+            ),
+        ));
+    }
+    let text = doc.extract_text(&[page_1based]).unwrap_or_default();
+    Ok(normalize_extracted_text(&text))
+}
+
+/// Busca texto sin distinguir mayúsculas/minúsculas en todas las páginas del PDF.
+pub fn pdf_search_text(path: &Path, query: &str) -> io::Result<Vec<PdfSearchMatch>> {
+    ensure_local_pdf(path)?;
+    let needle = query.trim();
+    if needle.is_empty() {
+        return Ok(Vec::new());
+    }
+    let needle_low = needle.to_lowercase();
+    let doc = Document::load(path)
+        .map_err(|e| io::Error::other(format!("No se pudo leer el PDF «{}»: {e}", path.display())))?;
+    let pages = doc.get_pages();
+    let mut matches = Vec::new();
+
+    for (&page_num, _) in &pages {
+        let raw = doc.extract_text(&[page_num]).unwrap_or_default();
+        let clean = normalize_extracted_text(&raw);
+        if clean.is_empty() {
+            continue;
+        }
+        let clean_low = clean.to_lowercase();
+        let count = clean_low.matches(&needle_low).count();
+        if count == 0 {
+            continue;
+        }
+        let snippet = build_snippet(&clean, &needle_low);
+        matches.push(PdfSearchMatch {
+            page: page_num,
+            snippet,
+            count,
+        });
+    }
+    Ok(matches)
+}
+
+fn build_snippet(text: &str, needle_low: &str) -> String {
+    let flat: String = text
+        .chars()
+        .map(|c| if c == '\n' { ' ' } else { c })
+        .collect();
+    let flat_low = flat.to_lowercase();
+    let Some(byte_pos) = flat_low.find(needle_low) else {
+        return flat.chars().take(120).collect();
+    };
+    let char_start = flat_low[..byte_pos].chars().count();
+    let needle_chars = needle_low.chars().count();
+    let all_chars: Vec<char> = flat.chars().collect();
+    let from = char_start.saturating_sub(36);
+    let to = (char_start + needle_chars + 56).min(all_chars.len());
+    let mut out = String::new();
+    if from > 0 {
+        out.push('…');
+    }
+    out.extend(&all_chars[from..to]);
+    if to < all_chars.len() {
+        out.push('…');
+    }
+    out.trim().to_owned()
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PdfInfo {
@@ -63,6 +305,7 @@ fn info_field(doc: &Document, info_dict: &Dictionary, key: &[u8]) -> Option<Stri
 }
 
 pub fn pdf_info(path: &Path) -> io::Result<PdfInfo> {
+    ensure_local_pdf(path)?;
     let bytes = fs::metadata(path)?.len();
     let doc = Document::load(path)
         .map_err(|e| io::Error::other(format!("No se pudo leer el PDF «{}»: {e}", path.display())))?;
@@ -180,6 +423,7 @@ pub fn pdf_merge(inputs: &[PathBuf], out_path: &Path) -> io::Result<PdfOpResult>
     let mut documents_objects: BTreeMap<ObjectId, Object> = BTreeMap::new();
 
     for path in inputs {
+        ensure_local_pdf(path)?;
         let mut doc = Document::load(path).map_err(|e| {
             io::Error::other(format!("No se pudo abrir «{}»: {e}", path.display()))
         })?;
@@ -249,6 +493,7 @@ pub fn pdf_merge(inputs: &[PathBuf], out_path: &Path) -> io::Result<PdfOpResult>
 }
 
 pub fn pdf_extract(src: &Path, page_spec: &str, out_path: &Path) -> io::Result<PdfOpResult> {
+    ensure_local_pdf(src)?;
     let start = Instant::now();
     let mut doc = Document::load(src)
         .map_err(|e| io::Error::other(format!("No se pudo abrir «{}»: {e}", src.display())))?;
@@ -308,6 +553,7 @@ pub fn pdf_rotate(
     degrees: i64,
     out_path: &Path,
 ) -> io::Result<PdfOpResult> {
+    ensure_local_pdf(src)?;
     let norm = ((degrees % 360) + 360) % 360;
     if !matches!(norm, 90 | 180 | 270) {
         return Err(io::Error::new(
@@ -504,5 +750,47 @@ mod tests {
 
         // Grados inválidos
         assert!(pdf_rotate(&a, "1", 45, &dir.path().join("bad.pdf")).is_err());
+    }
+
+    #[test]
+    fn hayro_renders_valid_non_blank_png_and_text_search_works() {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf_path = dir.path().join("lectura.pdf");
+        create_synthetic_pdf(&pdf_path, 2, Some("Lector"), Some("Navaja")).unwrap();
+
+        let png_bytes = pdf_render_page_png(&pdf_path, 1, 1.5).unwrap();
+        assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        let decoded = image::load_from_memory(&png_bytes).unwrap().to_rgba8();
+        assert!(decoded.width() > 400);
+        assert!(decoded.height() > 600);
+        let dark_pixels = decoded
+            .pixels()
+            .filter(|px| px[0] < 200 || px[1] < 200 || px[2] < 200)
+            .count();
+        assert!(
+            dark_pixels > 50,
+            "La página renderizada debería contener trazos de texto oscuros (encontrados {dark_pixels})"
+        );
+
+        let png_p2 = pdf_render_page_png(&pdf_path, 2, 0.5).unwrap();
+        assert!(png_p2.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(pdf_render_page_png(&pdf_path, 0, 1.0).is_err());
+        assert!(pdf_render_page_png(&pdf_path, 3, 1.0).is_err());
+
+        let text1 = pdf_extract_text(&pdf_path, 1).unwrap();
+        assert!(
+            text1.contains("Navaja Pagina 1"),
+            "Texto página 1 inesperado: {text1:?}"
+        );
+        let hits_all = pdf_search_text(&pdf_path, "navaja").unwrap();
+        assert_eq!(hits_all.len(), 2);
+        assert_eq!(hits_all[0].page, 1);
+        assert_eq!(hits_all[1].page, 2);
+
+        let hits_p2 = pdf_search_text(&pdf_path, "pagina 2").unwrap();
+        assert_eq!(hits_p2.len(), 1);
+        assert_eq!(hits_p2[0].page, 2);
+        assert!(hits_p2[0].snippet.contains("Pagina 2"));
     }
 }

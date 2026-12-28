@@ -4,6 +4,18 @@ Reescritura nativa en **Rust** (`x86_64-pc-windows-msvc`) de **Navaja**: explora
 
 Consulta [ARCHITECTURE.md](ARCHITECTURE.md) para el diseño completo y [`skills/navaja/SKILL.md`](skills/navaja/SKILL.md) para la skill lista para agentes.
 
+## Novedades en v0.8 (lector de PDF 100 % Rust puro con `hayro`, motor de datos/documentos/ZIP y Convertir completo)
+
+- **Lector de PDF integrado sin dependencias externas (`crates/navaja-pdf` con `hayro 0.10` + `lopdf` + caché HTTP LRU en `navaja-media`):**
+  - Renderizado real de páginas PDF 100 % en Rust puro (cero `pdfium.dll`, cero C/C++ externo), servido en `/pdf-page/...` con caché LRU de 48 páginas y protección estricta OneDrive `CLOUD_ONLY`.
+  - Interfaz en `#view-viewer` (barra fija de 34 px): tema papel claro por defecto con atajo `T` para modo oscuro invertido, navegación (`←`/`→`, `RePág`/`AvPág`, ir a página), zoom hacia el cursor con re-renderizado nítido, barra lateral de miniaturas plegable a la **derecha**, búsqueda de texto (`Ctrl+F`), exportar página a PNG y «Editar páginas…».
+- **Motor puro de datos, documentos y archivos ZIP (`crates/navaja-convert`, cero Python/Pandas/Pandoc/7-Zip):**
+  - **Datos tabulares (`CSV ⇄ JSON ⇄ TSV ⇄ Markdown ⇄ HTML`):** parser RFC-4180 con autodetección de delimitador (`,`, `;`, `\t`), UTF-8 BOM y orden de columnas preservado.
+  - **Documentos:** `Markdown → HTML` monocromo estilizado y `HTML → Markdown / texto plano`.
+  - **ZIP (`zip` + `zlib-rs` puro):** compresión recursiva saltando `CLOUD_ONLY` y extracción con protección estricta contra *zip-slip* y `unique_path`.
+  - Nuevas subórdenes CLI: `navaja datos`, `navaja doc`, `navaja zip crear` y `navaja zip extraer`, además de `--formato webm` (`libvpx-vp9` + `libopus`) en `navaja encoger`.
+- **Vista Convertir unificada:** imágenes SIMD, vídeo (`mp4`/`webm`/`gif` con presets de MB, ahorro real y `CF_HDROP`), datos, documentos y ZIP, indicando claramente que todo salvo la transcodificación `ffmpeg` funciona al 100 % sin dependencias externas.
+
 ## Novedades en v0.7 (visor Zeiger 128×, reproductor de audio nativo Untitled y vídeo avanzado)
 
 - **Visor de fotos nivel Zeiger (`#view-viewer` + `list_media_siblings`):**
@@ -67,7 +79,7 @@ cargo test --workspace --lib --bins --tests
 cargo build --release --workspace
 ```
 
-**43/43 pruebas en verde** (0 fallos), `--smoke` de escritorio en verde (`"ok": true`, v0.7.0) y **suite de regresiones gráficas v0.7 en verde** (`scripts/test_v04_regressions.py`, incluyendo arranque nativo previo a WebView2 con Media Foundation H.264, EXIF 6, visor Zeiger 128×/cuentagotas, audio nativo con forma de onda e Inicio rápido autenticado).
+**51/51 pruebas en verde** (0 fallos), `--smoke` de escritorio en verde (`"ok": true`, v0.8.0) y **suite de regresiones gráficas v0.8 en verde** (`scripts/test_v04_regressions.py`, incluyendo arranque nativo previo a WebView2 con Media Foundation H.264, EXIF 6, visor Zeiger 128×/cuentagotas, audio nativo, lector PDF `hayro` en vivo e Inicio rápido autenticado).
 
 ## Uso de la CLI (`navaja.exe`)
 

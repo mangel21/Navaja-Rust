@@ -188,6 +188,7 @@ impl TargetLimit {
 #[serde(rename_all = "lowercase")]
 pub enum OutputFormat {
     Mp4,
+    Webm,
     Gif,
 }
 
@@ -195,9 +196,10 @@ impl OutputFormat {
     pub fn parse(raw: &str) -> Result<Self, String> {
         match raw.trim().to_ascii_lowercase().trim_start_matches('.') {
             "mp4" => Ok(Self::Mp4),
+            "webm" => Ok(Self::Webm),
             "gif" => Ok(Self::Gif),
             other => Err(format!(
-                "Formato de salida no soportado «{other}». Usa mp4 o gif."
+                "Formato de salida no soportado «{other}». Usa mp4, webm o gif."
             )),
         }
     }
@@ -205,6 +207,7 @@ impl OutputFormat {
     pub fn ext(self) -> &'static str {
         match self {
             Self::Mp4 => "mp4",
+            Self::Webm => "webm",
             Self::Gif => "gif",
         }
     }
@@ -633,7 +636,8 @@ pub fn plan_limit(info: &VideoInfo, opts: &ShrinkOptions) -> Result<LimitPlan, S
 
     let user_needs_scale = effective_target_height(info, None, opts.max_height).is_some();
     let audio_all_aac = info.audio_tracks.iter().all(|a| a.codec == "aac");
-    let fast_remux = info.size_bytes > 0
+    let fast_remux = opts.format == OutputFormat::Mp4
+        && info.size_bytes > 0
         && info.size_bytes <= limit_bytes
         && info.is_mp4
         && info.video_codec == "h264"
@@ -680,7 +684,7 @@ pub fn plan_limit(info: &VideoInfo, opts: &ShrinkOptions) -> Result<LimitPlan, S
     Ok(LimitPlan {
         target_mb,
         limit_bytes,
-        format: OutputFormat::Mp4,
+        format: opts.format,
         fast_remux: false,
         video_kbps,
         audio_kbps,
@@ -823,6 +827,73 @@ fn build_mp4_args(
     args
 }
 
+fn build_webm_args(
+    src: &Path,
+    tmp_out: &Path,
+    info: &VideoInfo,
+    video_kbps: u32,
+    audio_kbps: u32,
+    target_height: Option<u32>,
+    target_fps: Option<u32>,
+    hdr_to_sdr: bool,
+) -> Vec<String> {
+    let mut args = vec![
+        "-i".to_owned(),
+        src.to_string_lossy().into_owned(),
+        "-map".to_owned(),
+        format!("0:{}", info.video_index),
+    ];
+    if info.audio_tracks.is_empty() {
+        args.push("-an".to_owned());
+    } else {
+        for track in &info.audio_tracks {
+            args.push("-map".to_owned());
+            args.push(format!("0:{}", track.index));
+        }
+    }
+    args.extend([
+        "-c:v".to_owned(),
+        "libvpx-vp9".to_owned(),
+        "-b:v".to_owned(),
+        format!("{video_kbps}k"),
+        "-maxrate".to_owned(),
+        format!("{}k", video_kbps.saturating_mul(2)),
+        "-bufsize".to_owned(),
+        format!("{}k", video_kbps.saturating_mul(2)),
+        "-deadline".to_owned(),
+        "realtime".to_owned(),
+        "-cpu-used".to_owned(),
+        "4".to_owned(),
+        "-row-mt".to_owned(),
+        "1".to_owned(),
+        "-pix_fmt".to_owned(),
+        "yuv420p".to_owned(),
+    ]);
+    if !info.audio_tracks.is_empty() {
+        args.extend([
+            "-c:a".to_owned(),
+            "libopus".to_owned(),
+            "-b:a".to_owned(),
+            format!("{}k", audio_kbps.clamp(48, 128)),
+            "-ac".to_owned(),
+            "2".to_owned(),
+        ]);
+    }
+    let vf = build_video_filters(info, target_height, target_fps, hdr_to_sdr);
+    if !vf.is_empty() {
+        args.push("-vf".to_owned());
+        args.push(vf.join(","));
+    }
+    args.extend([
+        "-map_metadata".to_owned(),
+        "-1".to_owned(),
+        "-map_chapters".to_owned(),
+        "-1".to_owned(),
+        tmp_out.to_string_lossy().into_owned(),
+    ]);
+    args
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ShrinkResult {
     pub input: PathBuf,
@@ -856,6 +927,9 @@ fn shrink_with_slot(
 
     if plan.format == OutputFormat::Gif {
         return shrink_gif(src, slot, &dest_dir, &info, &plan, start);
+    }
+    if plan.format == OutputFormat::Webm {
+        return shrink_webm(src, slot, &dest_dir, &info, &plan, opts, start);
     }
 
     // Camino rápido: remux sin recodificar cuando el MP4 H.264/AAC ya cabe.
@@ -1014,6 +1088,76 @@ fn shrink_with_slot(
 
     Err(io::Error::other(format!(
         "El vídeo completo no cabe en {:.1} MB tras {MAX_ATTEMPTS} intentos. Amplía el límite o recórtalo.",
+        plan.target_mb
+    )))
+}
+
+fn shrink_webm(
+    src: &Path,
+    slot: Reservation,
+    dest_dir: &Path,
+    info: &VideoInfo,
+    plan: &LimitPlan,
+    opts: &ShrinkOptions,
+    start: Instant,
+) -> io::Result<ShrinkResult> {
+    let mut video_kbps = plan.video_kbps.clamp(MIN_VIDEO_KBPS, MAX_VIDEO_KBPS);
+    let audio_kbps = if info.audio_tracks.is_empty() {
+        0
+    } else {
+        plan.audio_kbps.clamp(48, 128)
+    };
+
+    for attempt in 0..MAX_ATTEMPTS {
+        if video_kbps < MIN_VIDEO_KBPS {
+            break;
+        }
+        let target_height =
+            effective_target_height(info, resolution_ladder(video_kbps), opts.max_height);
+        let target_fps = sharp_before_smooth_fps(info.fps, video_kbps, opts.keep_fps);
+
+        let tmp = NamedTempFile::with_suffix_in(".webm", dest_dir)?;
+        let args = build_webm_args(
+            src,
+            tmp.path(),
+            info,
+            video_kbps,
+            audio_kbps,
+            target_height,
+            target_fps,
+            plan.hdr_to_sdr,
+        );
+        run_ffmpeg_checked(&args)?;
+
+        let size = fs::metadata(tmp.path())?.len();
+        if size > 0 && size <= plan.limit_bytes {
+            tmp.persist(slot.path()).map_err(|e| e.error)?;
+            let output = slot.commit();
+            return Ok(ShrinkResult {
+                input: src.to_path_buf(),
+                output,
+                input_bytes: info.size_bytes,
+                output_bytes: size,
+                limit_bytes: plan.limit_bytes,
+                target_mb: plan.target_mb,
+                format: OutputFormat::Webm,
+                encoder: "libvpx-vp9".to_owned(),
+                attempts: attempt + 1,
+                fast_remux: false,
+                hdr_to_sdr: plan.hdr_to_sdr,
+                target_height,
+                target_fps,
+                elapsed_ms: start.elapsed().as_millis() as u64,
+            });
+        }
+
+        let next_kbps =
+            (video_kbps as f64 * 0.90 * (plan.limit_bytes as f64 / size.max(1) as f64)) as u32;
+        video_kbps = next_kbps.min(video_kbps.saturating_sub(1));
+    }
+
+    Err(io::Error::other(format!(
+        "El WebM no cabe en {:.1} MB tras {MAX_ATTEMPTS} intentos. Amplía el límite o recórtalo.",
         plan.target_mb
     )))
 }

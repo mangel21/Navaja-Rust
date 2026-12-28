@@ -1,0 +1,13 @@
+[package]
+name = "navaja-convert"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+navaja-core.workspace = true
+navaja-fs.workspace = true
+serde.workspace = true
+serde_json = { version = "1", features = ["preserve_order"] }
+tempfile.workspace = true
+walkdir = "2"
+zip = { version = "9", default-features = false, features = ["deflate"] }

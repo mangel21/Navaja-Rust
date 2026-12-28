@@ -1,0 +1,840 @@
+use navaja_core::{ext_of, unique_path};
+use navaja_fs::is_cloud_only;
+use serde::Serialize;
+use serde_json::Value;
+use std::{
+    collections::HashSet,
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    time::Instant,
+};
+use tempfile::NamedTempFile;
+
+pub const DATA_TARGETS: &[&str] = &["csv", "json", "tsv", "md", "html"];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TableData {
+    pub headers: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TableSummary {
+    pub rows: usize,
+    pub columns: usize,
+    pub headers: Vec<String>,
+    pub delimiter: Option<char>,
+    pub preview: Vec<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ConvertFileResult {
+    pub input: PathBuf,
+    pub output: PathBuf,
+    pub input_bytes: u64,
+    pub output_bytes: u64,
+    pub target: String,
+    pub elapsed_ms: u64,
+}
+
+pub(crate) fn strip_bom(s: &str) -> &str {
+    s.strip_prefix('\u{FEFF}').unwrap_or(s)
+}
+
+pub(crate) fn ensure_local(path: &Path) -> io::Result<()> {
+    if is_cloud_only(path) {
+        return Err(io::Error::other(
+            "Archivo solo en la nube (OneDrive CLOUD_ONLY): conversión omitida.",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn resolve_output_path(
+    input: &Path,
+    target_ext: &str,
+    output: Option<&Path>,
+    overwrite: bool,
+) -> io::Result<PathBuf> {
+    let raw_target = match output {
+        Some(out) if out.is_dir() => {
+            let stem = input
+                .file_stem()
+                .ok_or_else(|| io::Error::other("Falta el nombre del archivo de entrada."))?;
+            let mut name = stem.to_os_string();
+            name.push(".");
+            name.push(target_ext);
+            out.join(name)
+        }
+        Some(out) => out.to_path_buf(),
+        None => {
+            let stem = input
+                .file_stem()
+                .ok_or_else(|| io::Error::other("Falta el nombre del archivo de entrada."))?;
+            let mut name = stem.to_os_string();
+            name.push(".");
+            name.push(target_ext);
+            input.with_file_name(name)
+        }
+    };
+
+    if let Some(parent) = raw_target.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+
+    let same_file = input.canonicalize().ok().is_some_and(|ic| {
+        raw_target
+            .canonicalize()
+            .ok()
+            .is_some_and(|oc| ic == oc)
+    });
+
+    if overwrite && !same_file {
+        Ok(raw_target)
+    } else if raw_target.exists() {
+        let reserved = unique_path(&raw_target)?;
+        let _ = fs::remove_file(&reserved);
+        Ok(reserved)
+    } else {
+        Ok(raw_target)
+    }
+}
+
+pub(crate) fn write_string_atomic(path: &Path, content: &str) -> io::Result<u64> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut tmp = NamedTempFile::new_in(parent)?;
+    tmp.as_file_mut().write_all(content.as_bytes())?;
+    tmp.as_file_mut().flush()?;
+    tmp.persist(path).map_err(|e| e.error)?;
+    Ok(fs::metadata(path)?.len())
+}
+
+/// Autodetecta el delimitador tabular entre `,`, `;` y `\t` ignorando texto entrecomillado.
+pub fn detect_delimiter(text: &str) -> char {
+    let clean = strip_bom(text);
+    let candidates = [',', ';', '\t'];
+    let mut sample_lines = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut chars = clean.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '"' {
+            if in_quotes && chars.peek() == Some(&'"') {
+                cur.push('"');
+                cur.push(chars.next().unwrap());
+            } else {
+                in_quotes = !in_quotes;
+                cur.push(c);
+            }
+        } else if (c == '\n' || c == '\r') && !in_quotes {
+            if c == '\r' && chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            if !cur.trim().is_empty() {
+                sample_lines.push(std::mem::take(&mut cur));
+                if sample_lines.len() >= 12 {
+                    break;
+                }
+            } else {
+                cur.clear();
+            }
+        } else {
+            cur.push(c);
+        }
+    }
+    if !cur.trim().is_empty() && sample_lines.len() < 12 {
+        sample_lines.push(cur);
+    }
+    if sample_lines.is_empty() {
+        return ',';
+    }
+
+    let count_unquoted = |line: &str, delim: char| -> usize {
+        let mut q = false;
+        let mut cnt = 0usize;
+        let mut it = line.chars().peekable();
+        while let Some(ch) = it.next() {
+            if ch == '"' {
+                if q && it.peek() == Some(&'"') {
+                    it.next();
+                } else {
+                    q = !q;
+                }
+            } else if !q && ch == delim {
+                cnt += 1;
+            }
+        }
+        cnt
+    };
+
+    let mut best = ',';
+    let mut best_score = 0i64;
+    for delim in candidates {
+        let counts: Vec<usize> = sample_lines
+            .iter()
+            .map(|l| count_unquoted(l, delim))
+            .collect();
+        let total: usize = counts.iter().sum();
+        if total == 0 {
+            continue;
+        }
+        let first = counts[0];
+        let consistent = counts.iter().filter(|&&c| c == first && c > 0).count();
+        let score = (consistent as i64 * 1000) + total as i64;
+        if score > best_score {
+            best_score = score;
+            best = delim;
+        }
+    }
+    best
+}
+
+/// Parser RFC-4180 completo con soporte de UTF-8 BOM, comillas escapadas `""` y campos multilínea.
+pub fn parse_delimited(text: &str, delimiter: char) -> TableData {
+    let clean = strip_bom(text);
+    let mut raw_rows: Vec<Vec<String>> = Vec::new();
+    let mut row: Vec<String> = Vec::new();
+    let mut field = String::new();
+    let mut in_quotes = false;
+    let mut field_started = false;
+    let mut chars = clean.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        if in_quotes {
+            if c == '"' {
+                if chars.peek() == Some(&'"') {
+                    field.push('"');
+                    chars.next();
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                field.push(c);
+            }
+        } else if c == '"' && !field_started {
+            in_quotes = true;
+            field_started = true;
+        } else if c == delimiter {
+            row.push(std::mem::take(&mut field));
+            field_started = false;
+        } else if c == '\r' || c == '\n' {
+            if c == '\r' && chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            if field_started || !row.is_empty() {
+                row.push(std::mem::take(&mut field));
+                raw_rows.push(std::mem::take(&mut row));
+                field_started = false;
+            }
+        } else {
+            field.push(c);
+            field_started = true;
+        }
+    }
+    if field_started || !row.is_empty() {
+        row.push(field);
+        raw_rows.push(row);
+    }
+
+    rows_to_table(raw_rows)
+}
+
+fn rows_to_table(mut raw_rows: Vec<Vec<String>>) -> TableData {
+    if raw_rows.is_empty() {
+        return TableData {
+            headers: Vec::new(),
+            rows: Vec::new(),
+        };
+    }
+    let mut headers = raw_rows.remove(0);
+    let max_cols = raw_rows
+        .iter()
+        .map(Vec::len)
+        .max()
+        .unwrap_or(0)
+        .max(headers.len());
+    while headers.len() < max_cols {
+        headers.push(format!("col_{}", headers.len() + 1));
+    }
+    for (idx, h) in headers.iter_mut().enumerate() {
+        if h.trim().is_empty() {
+            *h = format!("col_{}", idx + 1);
+        }
+    }
+    for r in &mut raw_rows {
+        r.resize(max_cols, String::new());
+    }
+    TableData {
+        headers,
+        rows: raw_rows,
+    }
+}
+
+pub fn write_delimited(table: &TableData, delimiter: char) -> String {
+    let mut out = String::new();
+    let escape = |s: &str, out: &mut String| {
+        let needs_quote = s.contains(delimiter)
+            || s.contains('"')
+            || s.contains('\n')
+            || s.contains('\r')
+            || s.starts_with(' ')
+            || s.ends_with(' ');
+        if needs_quote {
+            out.push('"');
+            for ch in s.chars() {
+                if ch == '"' {
+                    out.push_str("\"\"");
+                } else {
+                    out.push(ch);
+                }
+            }
+            out.push('"');
+        } else {
+            out.push_str(s);
+        }
+    };
+
+    let write_row = |cols: &[String], out: &mut String| {
+        for (i, col) in cols.iter().enumerate() {
+            if i > 0 {
+                out.push(delimiter);
+            }
+            escape(col, out);
+        }
+        out.push('\n');
+    };
+
+    if !table.headers.is_empty() {
+        write_row(&table.headers, &mut out);
+    }
+    for row in &table.rows {
+        write_row(row, &mut out);
+    }
+    out
+}
+
+fn json_val_to_cell(v: &Value) -> String {
+    match v {
+        Value::Null => String::new(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+pub fn parse_json_table(text: &str) -> io::Result<TableData> {
+    let clean = strip_bom(text).trim();
+    if clean.is_empty() {
+        return Ok(TableData {
+            headers: Vec::new(),
+            rows: Vec::new(),
+        });
+    }
+    let val: Value = serde_json::from_str(clean)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("JSON inválido: {e}")))?;
+
+    match val {
+        Value::Array(items) => {
+            if items.is_empty() {
+                return Ok(TableData {
+                    headers: Vec::new(),
+                    rows: Vec::new(),
+                });
+            }
+            if items.iter().all(Value::is_object) {
+                let mut headers = Vec::new();
+                let mut seen = HashSet::new();
+                for item in &items {
+                    if let Value::Object(map) = item {
+                        for k in map.keys() {
+                            if seen.insert(k.clone()) {
+                                headers.push(k.clone());
+                            }
+                        }
+                    }
+                }
+                let mut rows = Vec::with_capacity(items.len());
+                for item in &items {
+                    if let Value::Object(map) = item {
+                        let row = headers
+                            .iter()
+                            .map(|h| map.get(h).map(json_val_to_cell).unwrap_or_default())
+                            .collect();
+                        rows.push(row);
+                    }
+                }
+                Ok(TableData { headers, rows })
+            } else if items.iter().all(Value::is_array) {
+                let raw: Vec<Vec<String>> = items
+                    .into_iter()
+                    .map(|row| match row {
+                        Value::Array(cols) => cols.iter().map(json_val_to_cell).collect(),
+                        _ => Vec::new(),
+                    })
+                    .collect();
+                Ok(rows_to_table(raw))
+            } else {
+                let rows = items.iter().map(|v| vec![json_val_to_cell(v)]).collect();
+                Ok(TableData {
+                    headers: vec!["valor".to_owned()],
+                    rows,
+                })
+            }
+        }
+        Value::Object(map) => {
+            let headers: Vec<String> = map.keys().cloned().collect();
+            let row: Vec<String> = headers
+                .iter()
+                .map(|k| map.get(k).map(json_val_to_cell).unwrap_or_default())
+                .collect();
+            Ok(TableData {
+                headers,
+                rows: vec![row],
+            })
+        }
+        other => Ok(TableData {
+            headers: vec!["valor".to_owned()],
+            rows: vec![vec![json_val_to_cell(&other)]],
+        }),
+    }
+}
+
+/// Serializa una tabla a JSON (array de objetos) preservando el orden exacto de columnas.
+pub fn write_json_table(table: &TableData) -> String {
+    if table.rows.is_empty() {
+        return "[]\n".to_owned();
+    }
+    let mut out = String::from("[\n");
+    for (r_idx, row) in table.rows.iter().enumerate() {
+        out.push_str("  {\n");
+        for (c_idx, header) in table.headers.iter().enumerate() {
+            let cell = row.get(c_idx).map(String::as_str).unwrap_or("");
+            let k = serde_json::to_string(header).unwrap_or_else(|_| "\"\"".to_owned());
+            let v = serde_json::to_string(cell).unwrap_or_else(|_| "\"\"".to_owned());
+            out.push_str("    ");
+            out.push_str(&k);
+            out.push_str(": ");
+            out.push_str(&v);
+            if c_idx + 1 < table.headers.len() {
+                out.push(',');
+            }
+            out.push('\n');
+        }
+        out.push_str("  }");
+        if r_idx + 1 < table.rows.len() {
+            out.push(',');
+        }
+        out.push('\n');
+    }
+    out.push_str("]\n");
+    out
+}
+
+fn split_md_row(line: &str) -> Vec<String> {
+    let mut trimmed = line.trim();
+    if let Some(rest) = trimmed.strip_prefix('|') {
+        trimmed = rest;
+    }
+    if let Some(rest) = trimmed.strip_suffix('|')
+        && !rest.ends_with('\\')
+    {
+        trimmed = rest;
+    }
+    let mut cells = Vec::new();
+    let mut cur = String::new();
+    let mut chars = trimmed.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(&next) = chars.peek() {
+                if next == '|' || next == '\\' {
+                    cur.push(chars.next().unwrap());
+                    continue;
+                }
+            }
+            cur.push(c);
+        } else if c == '|' {
+            cells.push(cur.trim().replace("<br>", "\n").replace("<br/>", "\n"));
+            cur.clear();
+        } else {
+            cur.push(c);
+        }
+    }
+    cells.push(cur.trim().replace("<br>", "\n").replace("<br/>", "\n"));
+    cells
+}
+
+fn is_md_separator_row(cells: &[String]) -> bool {
+    !cells.is_empty()
+        && cells.iter().all(|c| {
+            let t = c.trim();
+            !t.is_empty() && t.chars().all(|ch| matches!(ch, '-' | ':' | ' ')) && t.contains('-')
+        })
+}
+
+pub fn parse_markdown_table(text: &str) -> io::Result<TableData> {
+    let mut raw_rows = Vec::new();
+    for line in strip_bom(text).lines() {
+        let t = line.trim();
+        if !t.contains('|') {
+            continue;
+        }
+        let cells = split_md_row(t);
+        if raw_rows.len() == 1 && is_md_separator_row(&cells) {
+            continue;
+        }
+        raw_rows.push(cells);
+    }
+    if raw_rows.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "No se encontró ninguna tabla Markdown válida.",
+        ));
+    }
+    Ok(rows_to_table(raw_rows))
+}
+
+pub fn write_markdown_table(table: &TableData) -> String {
+    if table.headers.is_empty() {
+        return String::new();
+    }
+    let esc = |s: &str| {
+        s.replace('\\', "\\\\")
+            .replace('|', "\\|")
+            .replace("\r\n", "<br>")
+            .replace('\n', "<br>")
+    };
+    let mut out = String::new();
+    out.push_str("| ");
+    out.push_str(
+        &table
+            .headers
+            .iter()
+            .map(|h| esc(h))
+            .collect::<Vec<_>>()
+            .join(" | "),
+    );
+    out.push_str(" |\n| ");
+    out.push_str(&vec!["---"; table.headers.len()].join(" | "));
+    out.push_str(" |\n");
+    for row in &table.rows {
+        out.push_str("| ");
+        let cols: Vec<String> = (0..table.headers.len())
+            .map(|i| esc(row.get(i).map(String::as_str).unwrap_or("")))
+            .collect();
+        out.push_str(&cols.join(" | "));
+        out.push_str(" |\n");
+    }
+    out
+}
+
+pub(crate) fn escape_html(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+pub(crate) fn decode_html_entities(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'&'
+            && let Some(rel_end) = s[i..].find(';')
+            && rel_end <= 12
+        {
+            let entity = &s[i + 1..i + rel_end];
+            let decoded = match entity {
+                "amp" => Some("&".to_owned()),
+                "lt" => Some("<".to_owned()),
+                "gt" => Some(">".to_owned()),
+                "quot" => Some("\"".to_owned()),
+                "apos" | "#39" => Some("'".to_owned()),
+                "nbsp" => Some(" ".to_owned()),
+                _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                    u32::from_str_radix(&entity[2..], 16)
+                        .ok()
+                        .and_then(char::from_u32)
+                        .map(|c| c.to_string())
+                }
+                _ if entity.starts_with('#') => entity[1..]
+                    .parse::<u32>()
+                    .ok()
+                    .and_then(char::from_u32)
+                    .map(|c| c.to_string()),
+                _ => None,
+            };
+            if let Some(rep) = decoded {
+                out.push_str(&rep);
+                i += rel_end + 1;
+                continue;
+            }
+        }
+        let ch = s[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn find_tag_ci(haystack: &str, needle_lower: &str, from: usize) -> Option<usize> {
+    let hay_low = haystack[from..].to_ascii_lowercase();
+    hay_low.find(needle_lower).map(|pos| from + pos)
+}
+
+fn strip_inner_html_tags(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '<' {
+            let mut tag = String::new();
+            for tc in chars.by_ref() {
+                if tc == '>' {
+                    break;
+                }
+                tag.push(tc);
+            }
+            let tag_low = tag.trim().to_ascii_lowercase();
+            if tag_low == "br" || tag_low == "br/" || tag_low == "br /" {
+                out.push('\n');
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    decode_html_entities(&out)
+}
+
+pub fn parse_html_table(text: &str) -> io::Result<TableData> {
+    let clean = strip_bom(text);
+    let scope = if let Some(t_start) = find_tag_ci(clean, "<table", 0) {
+        let t_end = find_tag_ci(clean, "</table>", t_start).unwrap_or(clean.len());
+        &clean[t_start..t_end]
+    } else {
+        clean
+    };
+
+    let mut raw_rows = Vec::new();
+    let mut pos = 0;
+    while let Some(tr_start) = find_tag_ci(scope, "<tr", pos) {
+        let Some(gt_rel) = scope[tr_start..].find('>') else {
+            break;
+        };
+        let row_body_start = tr_start + gt_rel + 1;
+        let row_body_end = find_tag_ci(scope, "</tr>", row_body_start).unwrap_or(scope.len());
+        let row_slice = &scope[row_body_start..row_body_end];
+
+        let mut cells = Vec::new();
+        let mut cpos = 0;
+        while cpos < row_slice.len() {
+            let next_th = find_tag_ci(row_slice, "<th", cpos);
+            let next_td = find_tag_ci(row_slice, "<td", cpos);
+            let Some((cell_start, close_tag)) = (match (next_th, next_td) {
+                (Some(a), Some(b)) if a < b => Some((a, "</th>")),
+                (Some(_), Some(b)) => Some((b, "</td>")),
+                (Some(a), None) => Some((a, "</th>")),
+                (None, Some(b)) => Some((b, "</td>")),
+                (None, None) => None,
+            }) else {
+                break;
+            };
+            let Some(c_gt) = row_slice[cell_start..].find('>') else {
+                break;
+            };
+            let inner_start = cell_start + c_gt + 1;
+            let inner_end =
+                find_tag_ci(row_slice, close_tag, inner_start).unwrap_or(row_slice.len());
+            cells.push(strip_inner_html_tags(&row_slice[inner_start..inner_end]));
+            cpos = (inner_end + close_tag.len()).min(row_slice.len());
+        }
+        if !cells.is_empty() {
+            raw_rows.push(cells);
+        }
+        pos = (row_body_end + 5).min(scope.len());
+    }
+
+    if raw_rows.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "No se encontró ninguna tabla HTML válida.",
+        ));
+    }
+    Ok(rows_to_table(raw_rows))
+}
+
+pub fn write_html_table(table: &TableData, title: &str) -> String {
+    let mut out = String::new();
+    out.push_str("<!DOCTYPE html>\n<html lang=\"es\">\n<head>\n<meta charset=\"utf-8\">\n<title>");
+    out.push_str(&escape_html(title));
+    out.push_str("</title>\n<style>\nbody{margin:24px;background:#fff;color:#111;font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif}\ntable{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}\nth,td{border:1px solid #d4d4d8;padding:6px 10px;text-align:left;vertical-align:top}\nth{background:#f4f4f5;font-weight:600}\ntr:nth-child(even) td{background:#fafafa}\n</style>\n</head>\n<body>\n<table>\n<thead>\n<tr>");
+    for h in &table.headers {
+        out.push_str("<th>");
+        out.push_str(&escape_html(h).replace('\n', "<br>"));
+        out.push_str("</th>");
+    }
+    out.push_str("</tr>\n</thead>\n<tbody>\n");
+    for row in &table.rows {
+        out.push_str("<tr>");
+        for i in 0..table.headers.len() {
+            let cell = row.get(i).map(String::as_str).unwrap_or("");
+            out.push_str("<td>");
+            out.push_str(&escape_html(cell).replace('\n', "<br>"));
+            out.push_str("</td>");
+        }
+        out.push_str("</tr>\n");
+    }
+    out.push_str("</tbody>\n</table>\n</body>\n</html>\n");
+    out
+}
+
+pub fn read_table(path: &Path) -> io::Result<(TableData, Option<char>)> {
+    ensure_local(path)?;
+    let raw = fs::read_to_string(path)?;
+    let ext = ext_of(path);
+    match ext.as_str() {
+        "json" | "jsonl" => Ok((parse_json_table(&raw)?, None)),
+        "tsv" => Ok((parse_delimited(&raw, '\t'), Some('\t'))),
+        "md" | "markdown" => Ok((parse_markdown_table(&raw)?, None)),
+        "html" | "htm" => Ok((parse_html_table(&raw)?, None)),
+        _ => {
+            let delim = detect_delimiter(&raw);
+            Ok((parse_delimited(&raw, delim), Some(delim)))
+        }
+    }
+}
+
+pub fn describe_table(path: &Path) -> io::Result<TableSummary> {
+    let (table, delimiter) = read_table(path)?;
+    let preview = table.rows.iter().take(5).cloned().collect();
+    Ok(TableSummary {
+        rows: table.rows.len(),
+        columns: table.headers.len(),
+        headers: table.headers,
+        delimiter,
+        preview,
+    })
+}
+
+pub fn convert_data_file(
+    input: &Path,
+    target_fmt: &str,
+    output: Option<&Path>,
+    overwrite: bool,
+) -> io::Result<ConvertFileResult> {
+    ensure_local(input)?;
+    let start = Instant::now();
+    let target = target_fmt
+        .trim()
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
+    let norm_target = match target.as_str() {
+        "csv" => "csv",
+        "json" => "json",
+        "tsv" => "tsv",
+        "md" | "markdown" => "md",
+        "html" | "htm" => "html",
+        other => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "Formato tabular no soportado «{other}». Usa: csv, json, tsv, md o html."
+                ),
+            ));
+        }
+    };
+
+    let input_bytes = fs::metadata(input)?.len();
+    let (table, _) = read_table(input)?;
+    let title = input
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Tabla".to_owned());
+
+    let serialized = match norm_target {
+        "csv" => write_delimited(&table, ','),
+        "tsv" => write_delimited(&table, '\t'),
+        "json" => write_json_table(&table),
+        "md" => write_markdown_table(&table),
+        "html" => write_html_table(&table, &title),
+        _ => unreachable!(),
+    };
+
+    let out_path = resolve_output_path(input, norm_target, output, overwrite)?;
+    let output_bytes = write_string_atomic(&out_path, &serialized)?;
+    Ok(ConvertFileResult {
+        input: input.to_path_buf(),
+        output: out_path,
+        input_bytes,
+        output_bytes,
+        target: norm_target.to_owned(),
+        elapsed_ms: start.elapsed().as_millis() as u64,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip_csv_json_tsv_md_html_with_quotes_commas_and_accents() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_csv = dir.path().join("datos.csv");
+        let csv_content = "\u{FEFF}Nombre,Ciudad,Nota\r\n\"Pérez, Ana\",\"A Coruña\",\"Dijo \"\"hola\"\" con ñ\"\r\n\"López, Óscar\",\"Málaga\",\"Café, té y piña\"\r\n";
+        fs::write(&src_csv, csv_content).unwrap();
+
+        let summary = describe_table(&src_csv).unwrap();
+        assert_eq!(summary.rows, 2);
+        assert_eq!(summary.columns, 3);
+        assert_eq!(summary.headers, vec!["Nombre", "Ciudad", "Nota"]);
+        assert_eq!(summary.delimiter, Some(','));
+
+        let json_p = dir.path().join("out.json");
+        let tsv_p = dir.path().join("out.tsv");
+        let md_p = dir.path().join("out.md");
+        let html_p = dir.path().join("out.html");
+        let back_csv = dir.path().join("back.csv");
+
+        convert_data_file(&src_csv, "json", Some(&json_p), true).unwrap();
+        convert_data_file(&json_p, "tsv", Some(&tsv_p), true).unwrap();
+        convert_data_file(&tsv_p, "md", Some(&md_p), true).unwrap();
+        convert_data_file(&md_p, "html", Some(&html_p), true).unwrap();
+        convert_data_file(&html_p, "csv", Some(&back_csv), true).unwrap();
+
+        let (orig, _) = read_table(&src_csv).unwrap();
+        let (final_t, _) = read_table(&back_csv).unwrap();
+        assert_eq!(orig, final_t);
+        assert_eq!(final_t.rows[0][0], "Pérez, Ana");
+        assert_eq!(final_t.rows[0][1], "A Coruña");
+        assert_eq!(final_t.rows[0][2], "Dijo \"hola\" con ñ");
+        assert_eq!(final_t.rows[1][2], "Café, té y piña");
+    }
+
+    #[test]
+    fn autodetects_semicolon_delimiter() {
+        let raw = "Producto;Precio;Notas\nLápiz;1,50;Azul\nCuaderno;3,20;España\n";
+        assert_eq!(detect_delimiter(raw), ';');
+        let t = parse_delimited(raw, detect_delimiter(raw));
+        assert_eq!(t.headers, vec!["Producto", "Precio", "Notas"]);
+        assert_eq!(t.rows[0], vec!["Lápiz", "1,50", "Azul"]);
+    }
+}

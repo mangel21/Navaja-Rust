@@ -1,5 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use navaja_convert::{
+    DATA_TARGETS, DOC_TARGETS, TableSummary, ZipCreateResult, ZipExtractResult, convert_data_file,
+    convert_doc_file, describe_table, zip_create, zip_extract,
+};
 use navaja_core::{Kind, ext_of, human_size, kind_of, unique_path};
 use navaja_fs::{
     DriveInfo, Entry, F_CLOUD, F_DIR, QuickPlace, Sort, create_folder, is_cloud_only, list_dir,
@@ -13,7 +17,10 @@ use navaja_media::{
     MediaDescriptor, MediaServer, PlaybackAnalysis, PlaybackPlanKind, TranscodeMode, VersionKey,
     classify_playback_plan,
 };
-use navaja_pdf::{PdfInfo, PdfOpResult, pdf_extract, pdf_info, pdf_merge, pdf_rotate};
+use navaja_pdf::{
+    PdfInfo, PdfOpResult, PdfSearchMatch, pdf_extract, pdf_extract_text, pdf_info, pdf_merge,
+    pdf_render_page_png, pdf_rotate, pdf_search_text,
+};
 use navaja_video::{
     OutputFormat, Preset, PresetInfo, ShrinkOptions, TargetLimit, VideoInfo,
     copy_files_to_clipboard, plan_limit, presets_catalog, probe_video, shrink_batch,
@@ -228,6 +235,7 @@ struct FileProbeItem {
     image: Option<navaja_image::Probe>,
     video: Option<VideoInfo>,
     pdf: Option<PdfInfo>,
+    table: Option<TableSummary>,
     ffprobe: Option<Value>,
     error: Option<String>,
 }
@@ -246,6 +254,7 @@ struct QuickLookResponse {
     image: Option<navaja_image::Probe>,
     video: Option<VideoInfo>,
     pdf: Option<PdfInfo>,
+    table: Option<TableSummary>,
     ffprobe: Option<Value>,
     text_preview: Option<String>,
     text_truncated: bool,
@@ -319,6 +328,8 @@ struct FastBootInfo {
     image_targets: Vec<&'static str>,
     video_formats: Vec<&'static str>,
     video_presets: Vec<PresetInfo>,
+    data_targets: Vec<&'static str>,
+    doc_targets: Vec<&'static str>,
     pdf_ready: bool,
     hwnd: u64,
     window_label: String,
@@ -350,6 +361,8 @@ struct SystemStatus {
     image_targets: Vec<&'static str>,
     video_formats: Vec<&'static str>,
     video_presets: Vec<PresetInfo>,
+    data_targets: Vec<&'static str>,
+    doc_targets: Vec<&'static str>,
     pdf_ready: bool,
     default_dir: String,
     quick_dirs: Vec<QuickPlace>,
@@ -624,6 +637,7 @@ fn cmd_probe_files(paths: Vec<String>) -> Result<Vec<FileProbeItem>, String> {
                     image: None,
                     video: None,
                     pdf: None,
+                    table: None,
                     ffprobe: None,
                     error: Some(e.to_string()),
                 });
@@ -643,6 +657,7 @@ fn cmd_probe_files(paths: Vec<String>) -> Result<Vec<FileProbeItem>, String> {
                 image: None,
                 video: None,
                 pdf: None,
+                table: None,
                 ffprobe: None,
                 error: Some(
                     "Solo en la nube (OneDrive CLOUD_ONLY): no se descarga automáticamente.".into(),
@@ -653,6 +668,7 @@ fn cmd_probe_files(paths: Vec<String>) -> Result<Vec<FileProbeItem>, String> {
         let mut image = None;
         let mut video = None;
         let mut pdf = None;
+        let mut table = None;
         let mut ffprobe = None;
         let mut error = None;
 
@@ -665,6 +681,12 @@ fn cmd_probe_files(paths: Vec<String>) -> Result<Vec<FileProbeItem>, String> {
                 Ok(info) => pdf = Some(info),
                 Err(e) => error = Some(e.to_string()),
             },
+            Some(Kind::Data) if matches!(ext.as_str(), "csv" | "tsv" | "json") => {
+                match describe_table(&p) {
+                    Ok(summary) => table = Some(summary),
+                    Err(e) => error = Some(e.to_string()),
+                }
+            }
             Some(Kind::Video) => match probe_video(&p) {
                 Ok(info) => video = Some(info),
                 Err(e) => {
@@ -694,6 +716,7 @@ fn cmd_probe_files(paths: Vec<String>) -> Result<Vec<FileProbeItem>, String> {
             image,
             video,
             pdf,
+            table,
             ffprobe,
             error,
         });
@@ -732,6 +755,7 @@ fn cmd_quick_look(
             image: None,
             video: None,
             pdf: None,
+            table: None,
             ffprobe: None,
             text_preview: None,
             text_truncated: false,
@@ -744,6 +768,7 @@ fn cmd_quick_look(
     let mut image = None;
     let mut video = None;
     let mut pdf = None;
+    let mut table = None;
     let mut ffprobe = None;
     let mut text_preview = None;
     let mut text_truncated = false;
@@ -766,10 +791,17 @@ fn cmd_quick_look(
                     }
                 }
             }
-            Some(Kind::Pdf) => match pdf_info(&p) {
-                Ok(info) => pdf = Some(info),
-                Err(e) => error = Some(e.to_string()),
-            },
+            Some(Kind::Pdf) => {
+                if let Some(srv) = media.as_ref()
+                    && let Ok(base) = srv.register_pdf(&p)
+                {
+                    media_url = Some(format!("{base}?page=1&scale=0.65"));
+                }
+                match pdf_info(&p) {
+                    Ok(info) => pdf = Some(info),
+                    Err(e) => error = Some(e.to_string()),
+                }
+            }
             Some(Kind::Video) => {
                 if let Some(srv) = media.as_ref()
                     && let Ok(url) = srv.register(&p)
@@ -800,6 +832,11 @@ fn cmd_quick_look(
                 }
             }
             _ => {
+                if matches!(ext.as_str(), "csv" | "tsv" | "json")
+                    && let Ok(summary) = describe_table(&p)
+                {
+                    table = Some(summary);
+                }
                 if is_text_preview_ext(&ext) || size <= 64 * 1024 {
                     if let Some((snippet, trunc)) = read_text_snippet(&p, 16 * 1024) {
                         text_preview = Some(snippet);
@@ -827,6 +864,7 @@ fn cmd_quick_look(
         image,
         video,
         pdf,
+        table,
         ffprobe,
         text_preview,
         text_truncated,
@@ -1073,6 +1111,167 @@ fn cmd_pdf_rotate(
     pdf_rotate(&src, &pages, degrees, &out).map_err(|e| e.to_string())
 }
 
+fn cmd_convert_data_files(
+    paths: Vec<String>,
+    format: String,
+    kind: Option<String>,
+    output_dir: Option<String>,
+    overwrite: Option<bool>,
+) -> Result<ConvertBatchResponse, String> {
+    if paths.is_empty() {
+        return Err("Añade al menos un archivo para convertir.".into());
+    }
+    let start = Instant::now();
+    let out_dir_path = output_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    if let Some(ref d) = out_dir_path {
+        fs::create_dir_all(d).map_err(|e| format!("No se pudo crear la carpeta de salida: {e}"))?;
+    }
+    let ow = overwrite.unwrap_or(false);
+    let mode_hint = kind
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+
+    let mut items = Vec::with_capacity(paths.len());
+    let mut all_ok = true;
+
+    for raw in &paths {
+        let input = PathBuf::from(raw.trim());
+        let input_bytes = fs::metadata(&input).map(|m| m.len()).unwrap_or(0);
+        let ext = ext_of(&input);
+        let is_doc = mode_hint == "doc"
+            || (mode_hint != "data"
+                && matches!(ext.as_str(), "md" | "markdown" | "html" | "htm" | "txt")
+                && matches!(
+                    format.trim().trim_start_matches('.').to_ascii_lowercase().as_str(),
+                    "html" | "htm" | "md" | "markdown" | "txt"
+                ));
+
+        let res = if is_doc {
+            convert_doc_file(&input, &format, out_dir_path.as_deref(), ow)
+        } else {
+            convert_data_file(&input, &format, out_dir_path.as_deref(), ow)
+        };
+
+        match res {
+            Ok(r) => items.push(ConvertItemResult {
+                input: input.to_string_lossy().into_owned(),
+                output: Some(r.output.to_string_lossy().into_owned()),
+                input_bytes: r.input_bytes,
+                output_bytes: Some(r.output_bytes),
+                status: "done",
+                error: None,
+            }),
+            Err(e) => {
+                all_ok = false;
+                items.push(ConvertItemResult {
+                    input: input.to_string_lossy().into_owned(),
+                    output: None,
+                    input_bytes,
+                    output_bytes: None,
+                    status: "error",
+                    error: Some(e.to_string()),
+                });
+            }
+        }
+    }
+
+    Ok(ConvertBatchResponse {
+        ok: all_ok,
+        target: format.trim_start_matches('.').to_ascii_lowercase(),
+        elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
+        items,
+    })
+}
+
+fn cmd_zip_create(paths: Vec<String>, output: Option<String>) -> Result<ZipCreateResult, String> {
+    if paths.is_empty() {
+        return Err("Selecciona al menos un archivo o carpeta para comprimir.".into());
+    }
+    let inputs: Vec<PathBuf> = paths.iter().map(|s| PathBuf::from(s.trim())).collect();
+    let out_path = if let Some(raw) = output.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let mut p = PathBuf::from(raw);
+        if p.extension().is_none() {
+            p.set_extension("zip");
+        }
+        p
+    } else {
+        let first = &inputs[0];
+        let parent = first.parent().unwrap_or(Path::new("."));
+        let stem = if inputs.len() == 1 {
+            first
+                .file_stem()
+                .or_else(|| first.file_name())
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "archivo".to_owned())
+        } else {
+            parent
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "archivos".to_owned())
+        };
+        let candidate = parent.join(format!("{stem}.zip"));
+        let reserved = unique_path(&candidate).map_err(|e| e.to_string())?;
+        let _ = fs::remove_file(&reserved);
+        reserved
+    };
+    zip_create(&inputs, &out_path).map_err(|e| e.to_string())
+}
+
+fn cmd_zip_extract(path: String, output_dir: Option<String>) -> Result<ZipExtractResult, String> {
+    let zip_path = PathBuf::from(path.trim());
+    let dest = if let Some(raw) = output_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        PathBuf::from(raw)
+    } else {
+        let parent = zip_path.parent().unwrap_or(Path::new("."));
+        let stem = zip_path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "extraido".to_owned());
+        parent.join(stem)
+    };
+    zip_extract(&zip_path, &dest).map_err(|e| e.to_string())
+}
+
+fn cmd_export_pdf_page_png(
+    path: String,
+    page: u32,
+    scale: Option<f32>,
+    output: Option<String>,
+) -> Result<String, String> {
+    let src = PathBuf::from(path.trim());
+    let sc = scale.unwrap_or(2.0).clamp(0.25, 6.0);
+    let png_bytes = pdf_render_page_png(&src, page, sc).map_err(|e| e.to_string())?;
+    let out_path = if let Some(raw) = output.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let mut p = PathBuf::from(raw);
+        if p.extension().is_none() {
+            p.set_extension("png");
+        }
+        p
+    } else {
+        let parent = src.parent().unwrap_or(Path::new("."));
+        let stem = src
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "pagina".to_owned());
+        let candidate = parent.join(format!("{stem}_p{page}.png"));
+        let reserved = unique_path(&candidate).map_err(|e| e.to_string())?;
+        let _ = fs::remove_file(&reserved);
+        reserved
+    };
+    if let Some(parent) = out_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    fs::write(&out_path, png_bytes).map_err(|e| e.to_string())?;
+    Ok(out_path.to_string_lossy().into_owned())
+}
+
 fn cmd_copy_to_clipboard(paths: Vec<String>) -> Result<CopyResponse, String> {
     let bufs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
     let count = bufs.len();
@@ -1095,8 +1294,10 @@ fn cmd_system_status() -> SystemStatus {
         gpu_encoder: caps.gpu_encoder,
         gpu_label: caps.gpu_label,
         image_targets: IMAGE_TARGETS.to_vec(),
-        video_formats: vec!["mp4", "gif"],
+        video_formats: vec!["mp4", "webm", "gif"],
         video_presets: caps.presets,
+        data_targets: DATA_TARGETS.to_vec(),
+        doc_targets: DOC_TARGETS.to_vec(),
         pdf_ready: true,
         default_dir: default_user_dir().to_string_lossy().into_owned(),
         quick_dirs: quick_places(),
@@ -1166,8 +1367,10 @@ fn fast_boot_info(
         arch: env::consts::ARCH,
         default_dir: default_user_dir().to_string_lossy().into_owned(),
         image_targets: IMAGE_TARGETS.to_vec(),
-        video_formats: vec!["mp4", "gif"],
+        video_formats: vec!["mp4", "webm", "gif"],
         video_presets: presets_catalog(),
+        data_targets: DATA_TARGETS.to_vec(),
+        doc_targets: DOC_TARGETS.to_vec(),
         pdf_ready: true,
         hwnd: window_hwnd_u64(&window),
         window_label: window.label().to_owned(),
@@ -1690,6 +1893,73 @@ async fn pdf_rotate_cmd(
 }
 
 #[tauri::command]
+async fn search_pdf_text(path: String, query: String) -> Result<Vec<PdfSearchMatch>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        pdf_search_text(Path::new(path.trim()), &query).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn extract_pdf_text(path: String, page: u32) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        pdf_extract_text(Path::new(path.trim()), page).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn export_pdf_page_png(
+    path: String,
+    page: u32,
+    scale: Option<f32>,
+    output: Option<String>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        cmd_export_pdf_page_png(path, page, scale, output)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn convert_data_files(
+    paths: Vec<String>,
+    format: String,
+    kind: Option<String>,
+    output_dir: Option<String>,
+    overwrite: Option<bool>,
+) -> Result<ConvertBatchResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        cmd_convert_data_files(paths, format, kind, output_dir, overwrite)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn zip_create_cmd(
+    paths: Vec<String>,
+    output: Option<String>,
+) -> Result<ZipCreateResult, String> {
+    tauri::async_runtime::spawn_blocking(move || cmd_zip_create(paths, output))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn zip_extract_cmd(
+    path: String,
+    output_dir: Option<String>,
+) -> Result<ZipExtractResult, String> {
+    tauri::async_runtime::spawn_blocking(move || cmd_zip_extract(path, output_dir))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn copy_to_clipboard(paths: Vec<String>) -> Result<CopyResponse, String> {
     tauri::async_runtime::spawn_blocking(move || cmd_copy_to_clipboard(paths))
         .await
@@ -1829,7 +2099,7 @@ fn run_smoke() -> Result<Value, String> {
         ));
     }
 
-    // 3. Verificar navaja-pdf (merge + extract + rotate)
+    // 3. Verificar navaja-pdf (merge + extract + render hayro + search)
     let pdf_a = tmp.path().join("doc_a.pdf");
     let pdf_b = tmp.path().join("doc_b.pdf");
     navaja_pdf::create_synthetic_pdf(&pdf_a, 3, Some("Smoke A"), Some("Navaja"))
@@ -1837,7 +2107,7 @@ fn run_smoke() -> Result<Value, String> {
     navaja_pdf::create_synthetic_pdf(&pdf_b, 2, Some("Smoke B"), None)
         .map_err(|e| e.to_string())?;
     let merged_pdf = tmp.path().join("merged.pdf");
-    let merge_res = pdf_merge(&[pdf_a, pdf_b], &merged_pdf).map_err(|e| e.to_string())?;
+    let merge_res = pdf_merge(&[pdf_a.clone(), pdf_b], &merged_pdf).map_err(|e| e.to_string())?;
     if merge_res.pages != 5 {
         return Err(format!(
             "pdf_merge esperaba 5 páginas, obtuvo {}",
@@ -1852,6 +2122,33 @@ fn run_smoke() -> Result<Value, String> {
             "pdf_extract esperaba 3 páginas, obtuvo {}",
             extract_res.pages
         ));
+    }
+    let rendered_png = pdf_render_page_png(&pdf_a, 1, 1.0).map_err(|e| e.to_string())?;
+    if !rendered_png.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err("pdf_render_page_png no devolvió un PNG válido.".into());
+    }
+    let pdf_hits = pdf_search_text(&pdf_a, "Pagina 2").map_err(|e| e.to_string())?;
+    if pdf_hits.len() != 1 || pdf_hits[0].page != 2 {
+        return Err("pdf_search_text no encontró la coincidencia esperada.".into());
+    }
+
+    // 3b. Verificar navaja-convert (datos CSV->JSON y ZIP crear/extraer)
+    let sample_csv = tmp.path().join("tabla.csv");
+    fs::write(&sample_csv, "Nombre,Nota\nAna,España\n").map_err(|e| e.to_string())?;
+    let data_res = convert_data_file(&sample_csv, "json", None, true).map_err(|e| e.to_string())?;
+    if !data_res.output.exists() {
+        return Err("convert_data_file no creó el JSON esperado.".into());
+    }
+    let zip_out = tmp.path().join("pack.zip");
+    let zip_created =
+        zip_create(&[sample_csv, data_res.output.clone()], &zip_out).map_err(|e| e.to_string())?;
+    if zip_created.files != 2 {
+        return Err("zip_create no empaquetó los 2 archivos esperados.".into());
+    }
+    let zip_dest = tmp.path().join("unzipped");
+    let zip_extracted = zip_extract(&zip_out, &zip_dest).map_err(|e| e.to_string())?;
+    if zip_extracted.files != 2 {
+        return Err("zip_extract no extrajo los 2 archivos esperados.".into());
     }
 
     // 4. Verificar drives + quick_places + planificador de vídeo + OneDrive guard
@@ -1934,7 +2231,8 @@ fn run_smoke() -> Result<Value, String> {
             "search_directory": { "count": searched.count, "elapsed_ms": searched.elapsed_ms },
             "hash_file": { "sha256_ok": true, "elapsed_ms": hashed.elapsed_ms },
             "convert_images": { "ok": converted.ok, "out_dims": format!("{}x{}", img_meta.width, img_meta.height), "elapsed_ms": converted.elapsed_ms },
-            "pdf_merge_extract": { "merged_pages": merge_res.pages, "extracted_pages": extract_res.pages },
+            "pdf_merge_extract": { "merged_pages": merge_res.pages, "extracted_pages": extract_res.pages, "render_png_bytes": rendered_png.len(), "search_hits": pdf_hits.len() },
+            "convert_data_and_zip": { "data_out_bytes": data_res.output_bytes, "zip_files": zip_created.files, "unzip_files": zip_extracted.files },
             "drives_and_places": { "drives": drives.len(), "quick_places": places.len() },
             "quick_look": { "media_url_ok": ql.media_url.is_some(), "elapsed_ms": ql.elapsed_ms },
             "versioned_descriptor": { "version": desc.version, "cloud_only": desc.cloud_only },
@@ -2172,6 +2470,12 @@ fn main() -> ExitCode {
             pdf_merge_cmd,
             pdf_extract_cmd,
             pdf_rotate_cmd,
+            search_pdf_text,
+            extract_pdf_text,
+            export_pdf_page_png,
+            convert_data_files,
+            zip_create_cmd,
+            zip_extract_cmd,
             copy_to_clipboard,
             set_window_theme,
             system_status,

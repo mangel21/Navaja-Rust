@@ -18,7 +18,7 @@
           <line x1="14.2" y1="7.3" x2="17.7" y2="10.8" stroke="currentColor" stroke-width="1.4"/>
         </svg>
         <span class="brand-name">Navaja</span>
-        <span class="brand-ver">0.7</span>
+        <span class="brand-ver">0.8</span>
       </button>
 
       <nav class="nav">
@@ -193,6 +193,33 @@
               <span class="tag tag-solid"><span class="tag-text">ONEDRIVE · SOLO NUBE</span></span>
               <p id="viewer-cloud-msg" class="meta">Este archivo está solo en la nube (CLOUD_ONLY). Navaja no lo descarga para vista previa.</p>
             </div>
+
+            <!-- Lector de PDF 100 % Rust puro (hayro) -->
+            <div id="viewer-pdf-wrap" class="pdf-reader" hidden>
+              <div id="pdf-search-bar" class="pdf-search-bar" hidden>
+                <div class="pdf-search-row">
+                  <input id="pdf-search-input" class="input mono" type="text" placeholder="Buscar texto en el PDF (Enter)..." autocomplete="off" spellcheck="false" />
+                  <span id="pdf-search-count" class="mono meta"></span>
+                  <button id="pdf-search-prev" class="fb sm" type="button" title="Coincidencia anterior">↑</button>
+                  <button id="pdf-search-next" class="fb sm" type="button" title="Siguiente coincidencia">↓</button>
+                  <button id="pdf-search-close" class="fb sm" type="button" title="Cerrar búsqueda (Esc)">&times;</button>
+                </div>
+                <ul id="pdf-search-results" class="pdf-search-results" hidden></ul>
+              </div>
+              <div id="pdf-canvas-wrap" class="pdf-canvas-wrap">
+                <div id="pdf-page-sheet" class="pdf-page-sheet">
+                  <img id="viewer-pdf-img" class="viewer-pdf-img" alt="" />
+                </div>
+              </div>
+              <aside id="pdf-thumbs-drawer" class="pdf-thumbs-drawer" hidden aria-label="Miniaturas de páginas">
+                <div class="vq-head">
+                  <span class="vq-title">Miniaturas</span>
+                  <span id="pdf-thumbs-count" class="badge mono">0</span>
+                  <button id="pdf-thumbs-close" class="fb sm" type="button" title="Ocultar miniaturas">&times;</button>
+                </div>
+                <div id="pdf-thumbs-list" class="pdf-thumbs-list"></div>
+              </aside>
+            </div>
           </div>
           <footer id="viewer-foot" class="viewer-foot">
             <span id="viewer-path" class="viewer-path mono meta"></span>
@@ -213,6 +240,22 @@
                   <span id="vt-color-swatch" class="vt-swatch" hidden></span>
                   <span id="vt-color-label">Color</span>
                 </button>
+              </div>
+              <div id="vt-pdf-group" class="vt-group" hidden>
+                <button id="vt-pdf-prev" class="vt-btn" type="button" title="Página anterior (← / RePág)">←</button>
+                <input id="vt-pdf-page-input" class="vt-page-input mono" type="number" min="1" value="1" title="Ir a página" />
+                <span id="vt-pdf-page-total" class="mono meta vt-counter">/ 1</span>
+                <button id="vt-pdf-next" class="vt-btn" type="button" title="Página siguiente (→ / AvPág)">→</button>
+                <button id="vt-pdf-zoom-out" class="vt-btn mono" type="button" title="Alejar (-)">−</button>
+                <span id="vt-pdf-zoom-label" class="mono meta vt-zoom">100%</span>
+                <button id="vt-pdf-zoom-in" class="vt-btn mono" type="button" title="Acercar (+)">+</button>
+                <button id="vt-pdf-fit" class="vt-btn mono" type="button" title="Ajustar (0)">0</button>
+                <button id="vt-pdf-100" class="vt-btn mono" type="button" title="100% (1)">1:1</button>
+                <button id="vt-pdf-theme" class="vt-btn" type="button" aria-pressed="false" title="Alternar papel claro / oscuro invertido (T)">Papel</button>
+                <button id="vt-pdf-search" class="vt-btn" type="button" aria-pressed="false" title="Buscar en el PDF (Ctrl+F)">Buscar</button>
+                <button id="vt-pdf-thumbs" class="vt-btn" type="button" aria-pressed="false" title="Miniaturas a la derecha">Miniaturas</button>
+                <button id="vt-pdf-export" class="vt-btn" type="button" title="Exportar página actual como PNG">Exportar PNG</button>
+                <button id="vt-pdf-edit" class="vt-btn" type="button" title="Editar páginas en la vista PDF">Editar páginas…</button>
               </div>
               <div id="vt-video-group" class="vt-group" hidden>
                 <button id="vt-frame-prev" class="vt-btn mono" type="button" title="Fotograma anterior (,)">,−1f</button>
@@ -331,6 +374,8 @@
             <div class="fx-foot">
               <span id="fx-sel-status" class="mono meta">Sin selección</span>
               <div class="fx-foot-actions">
+                <button id="fx-zip-create-btn" class="btn-mini" type="button" hidden>Comprimir ZIP</button>
+                <button id="fx-zip-extract-btn" class="btn-mini" type="button" hidden>Extraer ZIP</button>
                 <button id="fx-send-convert-btn" class="btn-mini" type="button" hidden>Enviar a Convertir</button>
                 <button id="fx-send-pdf-btn" class="btn-mini" type="button" hidden>Enviar a PDF</button>
               </div>
@@ -356,6 +401,7 @@
                   </div>
                   <pre id="ql-text" class="ql-text mono" hidden></pre>
                   <div id="ql-pdf-card" class="ql-pdf-card" hidden>
+                    <img id="ql-pdf-thumb" class="ql-pdf-thumb" alt="" hidden />
                     <span class="tag tag-solid"><span class="tag-text">PDF</span></span>
                     <div class="ql-pdf-pages mono" id="ql-pdf-pages"></div>
                     <div class="ql-pdf-title" id="ql-pdf-title"></div>
@@ -411,11 +457,17 @@
               </div>
             </header>
 
+            <div id="convert-progress-bar" class="conv-prog-bar" hidden>
+              <div class="conv-prog-track"><div id="conv-prog-fill" class="conv-prog-fill"></div></div>
+              <span id="conv-prog-text" class="mono meta"></span>
+              <button id="conv-copy-all-btn" class="btn-mini" type="button" hidden>Copiar resultados (CF_HDROP)</button>
+            </div>
+
             <div id="convert-list-wrap" class="list-wrap">
               <div id="drop-overlay" class="drop-overlay" hidden>
                 <div class="drop-frame">
                   <span class="tag tag-solid"><span class="tag-text">SOLTAR AQUÍ</span></span>
-                  <span class="drop-hint">Imágenes o vídeos para añadir al lote</span>
+                  <span class="drop-hint">Imágenes, vídeos, datos, documentos o ZIP para añadir al lote</span>
                 </div>
               </div>
 
@@ -438,12 +490,22 @@
                     <tr>
                       <td>Vídeo</td>
                       <td class="mono">MP4 · MOV · MKV · AVI · WEBM · M4V · TS</td>
-                      <td class="mono">MP4 (límite MB) · GIF 2 pasadas · Portapapeles CF_HDROP</td>
+                      <td class="mono">MP4 / WEBM / GIF · Presets MB · Portapapeles CF_HDROP</td>
                     </tr>
                     <tr>
-                      <td>Presets</td>
-                      <td class="mono">Discord 20 · Nitro 50 · WhatsApp 64 / 16 · Messenger 25 · Correo 18</td>
-                      <td class="mono">Remux rápido · 60→30 fps · HDR→SDR BT.709</td>
+                      <td>Datos</td>
+                      <td class="mono">CSV · JSON · TSV · MD · HTML (tablas)</td>
+                      <td class="mono">RFC-4180 puro Rust · CSV ⇄ JSON ⇄ TSV ⇄ MD ⇄ HTML</td>
+                    </tr>
+                    <tr>
+                      <td>Documentos</td>
+                      <td class="mono">Markdown (.md) · HTML (.html) · Texto (.txt)</td>
+                      <td class="mono">HTML monocromo · Markdown · Texto plano (cero Pandoc)</td>
+                    </tr>
+                    <tr>
+                      <td>ZIP</td>
+                      <td class="mono">Archivos, carpetas recursivas o .zip</td>
+                      <td class="mono">DEFLATE puro Rust · Protegido contra zip-slip y CLOUD_ONLY</td>
                     </tr>
                   </tbody>
                 </table>
@@ -459,7 +521,10 @@
                 <div class="section-label">Modo de lote</div>
                 <div class="segmented" id="mode-segmented">
                   <button class="seg active" data-mode="image" type="button">Imagen</button>
-                  <button class="seg" data-mode="video" type="button">Vídeo (Encoger)</button>
+                  <button class="seg" data-mode="video" type="button">Vídeo</button>
+                  <button class="seg" data-mode="data" type="button">Datos</button>
+                  <button class="seg" data-mode="doc" type="button">Doc</button>
+                  <button class="seg" data-mode="zip" type="button">ZIP</button>
                 </div>
               </div>
 
@@ -500,6 +565,10 @@
               </div>
 
               <div id="inspector-video" class="inspector-group" hidden>
+                <div id="ffmpeg-missing-banner" class="notice-banner" hidden>
+                  <strong>FFmpeg no detectado en PATH.</strong> Solo el encogido de vídeo requiere FFmpeg; imágenes, PDF (lector y editor), audio, vídeo H.264, datos, documentos y ZIP funcionan al 100 % sin dependencias externas.
+                </div>
+
                 <div class="section">
                   <div class="section-label">Límite por destino</div>
                   <div class="chips" id="video-preset-chips"></div>
@@ -514,6 +583,7 @@
                   <div class="section-label">Formato</div>
                   <div class="segmented" id="video-format-segmented">
                     <button class="seg active" data-vfmt="mp4" type="button">MP4</button>
+                    <button class="seg" data-vfmt="webm" type="button">WEBM</button>
                     <button class="seg" data-vfmt="gif" type="button">GIF</button>
                   </div>
                 </div>
@@ -535,6 +605,53 @@
                   <span>Copiar al portapapeles (CF_HDROP)</span>
                   <input id="vid-autocopy" type="checkbox" class="switch" checked />
                 </label>
+              </div>
+
+              <div id="inspector-data" class="inspector-group" hidden>
+                <div class="section">
+                  <div class="section-label">Formato tabular de salida</div>
+                  <div class="chips" id="data-format-chips"></div>
+                </div>
+                <div class="section">
+                  <label class="section-label" for="data-outdir">Carpeta de salida (vacío = origen)</label>
+                  <input id="data-outdir" class="input mono" type="text" placeholder="Misma carpeta que cada entrada" />
+                </div>
+                <label class="switch-row">
+                  <span>Sobrescribir salidas existentes</span>
+                  <input id="data-overwrite" type="checkbox" class="switch" />
+                </label>
+                <div class="meta">Parser RFC-4180 en Rust puro con autodetección de delimitador (, ; tab) y UTF-8 BOM.</div>
+              </div>
+
+              <div id="inspector-doc" class="inspector-group" hidden>
+                <div class="section">
+                  <div class="section-label">Formato de documento</div>
+                  <div class="chips" id="doc-format-chips"></div>
+                </div>
+                <div class="section">
+                  <label class="section-label" for="doc-outdir">Carpeta de salida (vacío = origen)</label>
+                  <input id="doc-outdir" class="input mono" type="text" placeholder="Misma carpeta que cada entrada" />
+                </div>
+                <label class="switch-row">
+                  <span>Sobrescribir salidas existentes</span>
+                  <input id="doc-overwrite" type="checkbox" class="switch" />
+                </label>
+                <div class="meta">Markdown → HTML monocromo estilizado o HTML → Markdown / texto plano en Rust puro.</div>
+              </div>
+
+              <div id="inspector-zip" class="inspector-group" hidden>
+                <div class="section">
+                  <div class="section-label">Operación ZIP</div>
+                  <div class="segmented" id="zip-op-segmented">
+                    <button class="seg active" data-zipop="create" type="button">Crear ZIP</button>
+                    <button class="seg" data-zipop="extract" type="button">Extraer ZIP</button>
+                  </div>
+                </div>
+                <div class="section">
+                  <label class="section-label" for="zip-output-path">Salida (vacío = automático)</label>
+                  <input id="zip-output-path" class="input mono" type="text" placeholder="Archivo .zip o carpeta destino" />
+                </div>
+                <div class="meta">DEFLATE en Rust puro: omite archivos OneDrive CLOUD_ONLY y bloquea ataques zip-slip.</div>
               </div>
             </div>
 
@@ -672,7 +789,7 @@
           <header class="view-head">
             <div class="head-left">
               <h1 class="view-title">Sistema</h1>
-              <span class="badge mono" id="sys-version-badge">v0.7.0</span>
+              <span class="badge mono" id="sys-version-badge">v0.8.0</span>
             </div>
             <button id="sys-refresh-btn" class="btn" type="button">Actualizar</button>
           </header>
@@ -724,6 +841,7 @@
                 <dt>Buscar</dt><dd class="mono">Ctrl+F filtro local · Ctrl+Shift+F búsqueda recursiva</dd>
                 <dt>Archivos</dt><dd class="mono">Espacio vista rápida · F2 renombrar · Supr Papelera · Ctrl+C copiar</dd>
                 <dt>Visor</dt><dd class="mono">←/→ vecinos · rueda/+/-/0/1 zoom · R rotar/repetir · C color · F foco · L cola · ,/. fotograma</dd>
+                <dt>Lector PDF</dt><dd class="mono">←/→/RePág/AvPág páginas · Ctrl+rueda/+/-/0/1 zoom · T papel/oscuro · Ctrl+F buscar</dd>
               </dl>
             </div>
           </div>
@@ -741,6 +859,8 @@
     <div class="ctx-sep"></div>
     <button class="ctx-item" data-ctx="convert" type="button">Enviar a Convertir</button>
     <button class="ctx-item" data-ctx="pdf" type="button">Enviar a PDF</button>
+    <button class="ctx-item" data-ctx="zip-create" type="button">Comprimir a ZIP</button>
+    <button class="ctx-item" data-ctx="zip-extract" id="ctx-zip-extract" type="button" hidden>Extraer ZIP aquí</button>
     <div class="ctx-sep"></div>
     <button class="ctx-item" data-ctx="copy" type="button">Copiar archivo (Ctrl+C)</button>
     <button class="ctx-item" data-ctx="rename" type="button">Renombrar (F2)</button>

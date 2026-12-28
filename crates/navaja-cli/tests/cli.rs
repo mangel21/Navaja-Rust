@@ -128,3 +128,38 @@ fn pdf_subcommands() {
     assert_eq!(rotated["ok"], true);
     assert_eq!(rotated["result"]["pages"], 3);
 }
+
+#[test]
+fn datos_doc_and_zip_subcommands() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+
+    let csv_path = dir.join("tabla.csv");
+    std::fs::write(&csv_path, "Nombre,Ciudad\n\"Pérez, Ana\",Málaga\n").unwrap();
+    let d1 = invoke(dir, &["datos", "tabla.csv", "-a", "json", "-o", "tabla.json"], true);
+    assert_eq!(d1["ok"], true);
+    let d2 = invoke(dir, &["datos", "tabla.json", "-a", "md", "-o", "tabla.md"], true);
+    assert_eq!(d2["ok"], true);
+    assert!(std::fs::read_to_string(dir.join("tabla.md")).unwrap().contains("Málaga"));
+
+    let md_path = dir.join("nota.md");
+    std::fs::write(&md_path, "# Hola\n\nTexto **claro** con ñ.\n").unwrap();
+    let doc1 = invoke(dir, &["doc", "nota.md", "-a", "html", "-o", "nota.html"], true);
+    assert_eq!(doc1["ok"], true);
+    let doc2 = invoke(dir, &["doc", "nota.html", "-a", "txt", "-o", "nota.txt"], true);
+    assert_eq!(doc2["ok"], true);
+    assert!(std::fs::read_to_string(dir.join("nota.txt")).unwrap().contains("Texto claro con ñ."));
+
+    let zc = invoke(
+        dir,
+        &["zip", "crear", "tabla.csv", "nota.md", "-o", "lote.zip"],
+        true,
+    );
+    assert_eq!(zc["ok"], true);
+    assert_eq!(zc["result"]["files"], 2);
+
+    let ze = invoke(dir, &["zip", "extraer", "lote.zip", "-o", "out_zip"], true);
+    assert_eq!(ze["ok"], true);
+    assert_eq!(ze["result"]["files"], 2);
+    assert!(dir.join("out_zip").join("nota.md").exists());
+}
