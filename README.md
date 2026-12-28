@@ -4,6 +4,13 @@ Reescritura nativa en **Rust** (`x86_64-pc-windows-msvc`) de **Navaja**: explora
 
 Consulta [ARCHITECTURE.md](ARCHITECTURE.md) para el diseño completo y [`skills/navaja/SKILL.md`](skills/navaja/SKILL.md) para la skill lista para agentes.
 
+## Novedades en v0.5 (arranque nativo Win32 < 400 ms + Inicio rápido)
+
+- **Panel nativo Win32 sobre el mismo `HWND` (`crates/navaja-desktop/src/startup.rs`):** crea la ventana principal al instante con `tauri::window::WindowBuilder`, pinta la barra fija de **34 px lógicos**, acepta `WM_DROPFILES` + escritura/búsqueda temprana (`Ctrl+Mayús+F` conservando texto y posición del cursor) o pinta la foto decodificada con **EXIF** (`StretchDIBits`, nunca si `is_cloud_only`) **antes de que termine `CoreWebView2`**, y al montar WebView2 realiza el relevo en el **mismo `HWND`** sin parpadeo ni pérdida de entrada.
+  - Entrada disponible en frío: **348,7 ms** (pico 426,4 ms; desde lanzador `ShellExecuteExW`: **397,4 ms**, pico 445,4 ms) frente a **1.682,2 ms** en v0.4 y **996 ms** en Python.
+  - JPEG 1200×800 visible en frío: **543,3 ms** (mín. 459,9 / pico 597,6 ms) frente a **1.678,0 ms** en v0.4 y **980 ms** en Python.
+- **Inicio rápido / instancia residente (`crates/navaja-desktop/src/instance.rs`):** `--precargar` mantiene una instancia en bandeja (puerto loopback dedicado `47629` o `--puerto-instancia` / `NAVAJA_IPC_PORT`, nunca choca con `:47613` de Navaja Python) con bandeja nativa (`TrayIconBuilder`), entrega autenticada con banner + `AllowSetForegroundWindow` y vuelta desde bandeja en **66,2 ms** (foto nueva 1200×800 en **112,5 ms**, pico 170,2 ms, mismo `HWND`).
+
 ## Novedades en v0.4 (arranque gráfico, estabilidad visual, visor y regresiones)
 
 - **Arranque gráfico optimizado en `navaja-desktop.exe` (Tauri v2):** único WebView2 en paralelo con `MediaServer` en segundo plano (`OnceLock`), comando `fast_boot_info` (<1 ms sin subprocesos) y carga perezosa real de lugares/unidades, detección GPU/`ffmpeg`/`nvenc`, miniaturas y catálogo; el montaje completo baja de **2.008,5 ms (pico 2.230,3 ms)** en v0.3 a **1.560,2 ms (pico 1.672,6 ms)** (y frente a 2.640 ms en Python).
@@ -35,12 +42,7 @@ cargo test --workspace --lib --bins --tests
 cargo build --release --workspace
 ```
 
-**39/39 pruebas en verde** (0 fallos), `--smoke` de escritorio en verde (`"ok": true`, v0.4.0) y **suite de regresiones gráficas v0.4 en verde** (`scripts/test_v04_regressions.py`). Binarios release (`lto = "fat"`, `codegen-units = 1`, `opt-level = 3`, `strip = true`, `panic = "abort"`):
-
-| Binario | Tamaño exacto | Tamaño | Contenido |
-|---|---:|---:|---|
-| `target\release\navaja.exe` | 7.498.752 B | **7,15 MiB** (7,50 MB) | CLI nativa (`formatos`, `info`, `convertir`, `encoger`, `pdf`, `ls`, `buscar`, `mapa`, `duplicados`, `mover`, `renombrar`, `papelera`, `hash`, `paginas`) |
-| `target\release\navaja-desktop.exe` | 12.113.408 B | **11,55 MiB** (12,11 MB) | App de escritorio Tauri v2 (WebView2) con carga perezosa, barra fija 34 px, visor foto/vídeo (H.264 + HEVC `/tx/`), 4 temas, Quick Look y todos los motores Rust |
+**40/40 pruebas en verde** (0 fallos), `--smoke` de escritorio en verde (`"ok": true`, v0.5.0) y **suite de regresiones gráficas v0.5 en verde** (`scripts/test_v04_regressions.py`, incluyendo arranque nativo previo a WebView2, EXIF 6 antes de WebView2 e Inicio rápido).
 
 ## Uso de la CLI (`navaja.exe`)
 
@@ -78,22 +80,21 @@ Presets incluidos en `navaja encoger` (MB decimales, `1 MB = 1 000 000 B`):
 .\target\release\navaja-desktop.exe --smoke | Out-String
 ```
 
-## Benchmarks medidos v0.4 (Windows 11, perfiles independientes, alternancia A/B y B/A)
+## Benchmarks medidos v0.5 (Windows 11, CPU en reposo, perfiles independientes, alternancia A/B y B/A)
 
 Separando los **4 hitos gráficos reales** (mediana y pico máximo) del arranque CLI:
 
-| Escenario (perfil reutilizado, A/B y B/A) | Navaja-Blood v0.4 (D3D12) | Navaja-Rust v0.4 (Tauri v2) | Navaja Python (ref.) |
+| Escenario (perfil reutilizado, A/B y B/A) | Navaja-Rust v0.5 (Win32+WV2) | Navaja-Blood v0.5 (D3D12) | Navaja Python (ref.) |
 |---|---:|---:|---:|
-| Proceso creado (`proceso`) | **24,5 ms** (pico 26,9) | **20,4 ms** (pico 22,2) | — |
-| Ventana principal · entrada disponible | **561,9 ms** (pico 581,4) | 1.682,2 ms (pico 1.786,3) | 996 ms (lanzador, 862–1.112) |
-| Ventana principal · desde lanzador (`ShellExecuteExW`) | **603,9 ms** (pico 638,7) | 1.622,3 ms (pico 1.740,7) | 996 ms (862–1.112) |
-| Ventana principal · todo montado | **593,9 ms** (pico 609,0) | **1.560,2 ms** (pico 1.672,6) | 2.640 ms |
-| JPEG 1200×800 · foto visible (perfil nuevo / caliente) | 599,4 / **573,4 ms** (pico 584,2) | 1.746,6 / 1.678,0 ms (pico 1.708,9) | 980 ms (visor 2.440 ms) |
-| Vídeo H.264 720p · primer fotograma real | — (fuera de alcance) | **2.086,2 ms** (pico 2.326,8) | 2.750 ms (pico 25 s) |
-| Vídeo HEVC `.mov` · primer fotograma (`/tx/` separado) | — (fuera de alcance) | **2.191,2 ms** (pico 2.212,2) | 2.500–2.900 ms |
-| Agente `mapa` 10.000 archivos (`--json`, 20×500) | 204,6 ms (pico 210,0) | **44,1 ms** (pico 46,8) | 284,7 ms |
-
-> Nota sobre Tauri v2: la base v0.3 de `navaja-desktop.exe` pintaba en **2.008,5 ms** (pico 2.230,3 ms). En v0.4 el bloqueo de `ffmpeg`/NVENC desaparece y el montaje completo baja a **1.560,2 ms**; el suelo restante (~1,35–1,43 s) es la inicialización en frío de `CoreWebView2` sobre un perfil aislado.
+| Proceso creado (`proceso`) | **21,8 ms** (pico 29,7) | **25,6 ms** (pico 28,0) | — |
+| Ventana principal · entrada disponible | **348,7 ms** (pico 426,4) | 625,3 ms (pico 658,0) | 996 ms (lanzador, 862–1.112) |
+| Ventana principal · desde lanzador (`ShellExecuteExW`) | **397,4 ms** (pico 445,4) | 661,4 ms (pico 773,4) | 996 ms (862–1.112) |
+| Ventana principal · todo montado | 1.805,9 ms (pico 2.295,6) | **672,4 ms** (pico 694,6) | 2.640 ms |
+| JPEG 1200×800 · foto visible en frío | **543,3 ms** (pico 597,6) | 653,0 ms (pico 710,4; todo 665,0) | 980 ms (visor 2.440 ms) |
+| JPEG 1200×800 · Inicio rápido (`--precargar`, mismo `HWND`) | 112,5 ms (pico 170,2; ventana 66,2) | **91,8 ms** (pico 116,3; entrega 42,3) | 42,5 ms (ventana 198–252 ms) |
+| Vídeo H.264 720p · primer fotograma real en frío | 2.138,6 ms (pico 2.158,6) | **954,5 ms** (pico 962,2) | 2.750 ms (pico 25 s) |
+| Vídeo HEVC `.mov` · primer fotograma real en frío | 2.206,1 ms (pico 2.252,9, `/tx/`) | **901,4 ms** (pico 915,4) | 2.500–2.900 ms |
+| Agente `mapa` 10.000 archivos (`--json`, 20×500) | 46,8 ms (pico 50,6) | **40,3 ms** (pico 45,3) | 284,7 ms |
 
 ## Benchmarks medidos v0.3 (CLI y motores, Windows 11, 16 hilos, mediana)
 

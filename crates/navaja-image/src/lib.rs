@@ -236,7 +236,13 @@ fn load_from_bytes(bytes: &[u8]) -> io::Result<DynamicImage> {
                 .ok_or_else(|| io::Error::other("Búfer LumaA inválido.")),
         };
     }
-    let mut decoder = ImageReader::new(Cursor::new(bytes))
+    decode_oriented(Cursor::new(bytes))
+}
+
+/// Decodifica también el eXIf de PNG para el visor, que necesita la misma
+/// orientación que el navegador incluso cuando hay un decodificador rápido.
+pub fn decode_oriented(reader: impl std::io::BufRead + std::io::Seek) -> io::Result<DynamicImage> {
+    let mut decoder = ImageReader::new(reader)
         .with_guessed_format()?
         .into_decoder()
         .map_err(io::Error::other)?;

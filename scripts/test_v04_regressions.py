@@ -76,7 +76,11 @@ def wait_log_mark(log: Path, prefix: str, timeout: float = 12.0) -> float:
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         if log.exists():
-            for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                lines = []
+            for line in lines:
                 ts, _, label = line.partition("\t")
                 if label.startswith(prefix):
                     return float(ts)
@@ -230,11 +234,119 @@ def test_close_on_first_paint(name: str, exe: Path, home: Path):
             proc.wait(timeout=3.0)
 
 
+def native_env(home: Path, cdp: int) -> dict:
+    home.mkdir()
+    return {
+        **os.environ,
+        "NAVAJA_HOME": str(home),
+        "NAVAJA_TIMING": "1",
+        "NAVAJA_IPC_PORT": str(free_port()),
+        "WEBVIEW2_USER_DATA_FOLDER": str(home / "wv2"),
+        "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": f"--remote-debugging-port={cdp}",
+    }
+
+
+def visible_main(pid):
+    return next(h for h, cls, _ in pid_windows(pid) if cls != "ConsoleWindowClass")
+
+
+async def test_native_startup(root: Path, fx: dict):
+    for image in (False, True):
+        home = root / ("native-photo" if image else "native-input")
+        log = home / "arranque.log"
+        port = free_port()
+        env = native_env(home, port)
+        env["NAVAJA_START_DIR"] = str(fx["search_dir"])
+        args = ["--abrir", str(fx["rot_jpg"])] if image else []
+        proc = subprocess.Popen([str(RUST_EXE), *args], env=env)
+        try:
+            entered = wait_log_mark(log, "entrada disponible")
+            hwnd = visible_main(proc.pid)
+            if image:
+                photo = wait_log_mark(log, "foto visible")
+                assert entered < photo
+            else:
+                assert "webview creada" not in log.read_text(encoding="utf-8")
+                assert post_wm_dropfiles(hwnd, [str(fx["accent_file"])] * 2)
+                for char in "Lápi":
+                    assert user32.PostMessageW(hwnd, 0x0102, ord(char), 0)
+            mounted = wait_log_mark(log, "todo montado")
+            webview = wait_log_mark(log, "webview creada")
+            assert entered < webview < mounted and visible_main(proc.pid) == hwnd
+            target = await wait_cdp_target(port)
+            async with websockets.connect(target["webSocketDebuggerUrl"]) as ws:
+                cdp = CdpClient(ws)
+                m = await cdp.js("window.__navaja.invoke('get_window_metrics')")
+                assert m["hwnd"] == hwnd
+                if image:
+                    assert photo < webview
+                    size = await cdp.js("""(() => {
+                        const img = document.getElementById("viewer-img");
+                        return [img.naturalWidth, img.naturalHeight, document.getElementById("viewer-stage").getBoundingClientRect().top];
+                    })()""")
+                    assert size == [200, 400, 34], size
+                    print("OK [Rust] EXIF 6 antes de WebView2 y relevo 200x400, 34 px, mismo HWND", flush=True)
+                else:
+                    for _ in range(50):
+                        result = await cdp.js("""[document.activeElement.id, document.activeElement.value,
+                            document.activeElement.selectionStart, window.__navaja.state.queue.map(x => x.name)]""")
+                        if result[3]:
+                            break
+                        await asyncio.sleep(.03)
+                    assert result == ["fx-filter-input", "Lápi", 4, ["Dársena — ñ.txt"]], result
+                    await cdp.call("Input.insertText", text="z azul")
+                    assert await cdp.js("document.activeElement.value") == "Lápiz azul"
+                    print("OK [Rust] WM_DROPFILES + texto nativo y cursor antes de WebView2", flush=True)
+            user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+            assert proc.wait(6) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+
+async def test_resident(root: Path, fx: dict):
+    home = root / "resident"
+    log = home / "arranque.log"
+    port = free_port()
+    env = native_env(home, port)
+    proc = subprocess.Popen([str(RUST_EXE), "--precargar", "--puerto-instancia", env["NAVAJA_IPC_PORT"]], env=env)
+    try:
+        wait_log_mark(log, "precarga completa")
+        target = await wait_cdp_target(port)
+        async with websockets.connect(target["webSocketDebuggerUrl"]) as ws:
+            cdp = CdpClient(ws)
+            for path in (fx["jpg"], fx["rot_jpg"]):
+                m = await cdp.js("window.__navaja.invoke('get_window_metrics')")
+                assert m["hidden_in_tray"] and not m["is_visible"]
+                start = time.time()
+                with subprocess.Popen([str(RUST_EXE), "--abrir", str(path)], env=env) as client:
+                    try:
+                        assert client.wait(3) == 0
+                    finally:
+                        if client.poll() is None:
+                            client.kill()
+                visible = wait_log_mark(log, "se ve " + path.name)
+                assert visible_main(proc.pid) == m["hwnd"]
+                assert await cdp.js("window.__navaja.state.viewerDesc.name") == path.name
+                print(f"OK [Rust] Inicio rápido {path.name}, {(visible-start)*1000:.1f} ms, mismo HWND", flush=True)
+                await cdp.js("window.__navaja.invoke('hide_to_tray')")
+            await cdp.js("window.__navaja.invoke('quit_app')")
+        assert proc.wait(6) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
 async def test_rust_full_regressions(fx: dict[str, Path]):
     with tempfile.TemporaryDirectory(prefix="nv-rust-reg-", ignore_cleanup_errors=True) as tmp:
         home = Path(tmp)
         # Regresion 3: cierre en primer pintado
         test_close_on_first_paint("Navaja-Rust", RUST_EXE, home / "close-test")
+
+        await test_native_startup(home, fx)
+        await test_resident(home, fx)
 
         # Regresion 2: Busqueda durante carga (Ctrl+Mayus+F, «Lápi» + «z azul» con delay de carpeta)
         cdp_port = free_port()
@@ -523,10 +635,12 @@ def test_blood_live_regressions(fx: dict[str, Path]):
 
 def main():
     with tempfile.TemporaryDirectory(prefix="nv-fixtures-", ignore_cleanup_errors=True) as ftmp:
+        os.environ["NAVAJA_IPC_PORT"] = str(free_port())
         fx = make_fixtures(Path(ftmp))
         asyncio.run(test_rust_full_regressions(fx))
-        test_blood_live_regressions(fx)
-    print("ALL V0.4 REGRESSIONS PASSED", flush=True)
+        if '--rust-only' not in sys.argv:
+            test_blood_live_regressions(fx)
+    print("REGRESSIONS PASSED", flush=True)
 
 
 if __name__ == "__main__":

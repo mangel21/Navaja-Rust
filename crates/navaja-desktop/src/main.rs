@@ -35,7 +35,40 @@ use std::{
 };
 use tauri::{DragDropEvent, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
+mod instance;
+#[cfg(windows)]
+mod startup;
+
+#[derive(Default, Serialize)]
+struct EarlyInput {
+    paths: Vec<String>,
+    query: Option<String>,
+    start: u32,
+    end: u32,
+    photo: bool,
+}
+
+#[tauri::command]
+fn finish_startup(webview: tauri::Webview) -> Result<EarlyInput, String> {
+    if webview.label() != "main" {
+        return Ok(EarlyInput::default());
+    }
+    #[cfg(windows)]
+    {
+        let hwnd = webview.window().hwnd().map_err(|e| e.to_string())?;
+        let input = startup::finish(hwnd.0.cast());
+        if webview.window().is_focused().unwrap_or(false) {
+            let _ = webview.set_focus();
+        }
+        Ok(input)
+    }
+    #[cfg(not(windows))]
+    Ok(EarlyInput::default())
+}
+
 struct AppState {
+    preloaded: bool,
+    descriptor: Arc<OnceLock<Option<MediaDescriptor>>>,
     media: Arc<OnceLock<Option<Arc<MediaServer>>>>,
     initial_open: Option<String>,
     tray_mode: Arc<AtomicBool>,
@@ -85,6 +118,10 @@ fn parse_initial_open_arg() -> Option<String> {
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
+        if a == "--puerto-instancia" {
+            i += 2;
+            continue;
+        }
         if (a == "--abrir" || a == "--open") && i + 1 < args.len() {
             return Some(args[i + 1].clone());
         }
@@ -258,6 +295,8 @@ struct CopyResponse {
 /// Arranque ultrarrápido (<1 ms): sin procesos externos (`ffmpeg`/`ffprobe`) ni enumeración de discos.
 #[derive(Debug, Clone, Serialize)]
 struct FastBootInfo {
+    preloaded: bool,
+    native_panel: bool,
     app_version: &'static str,
     rust_version: &'static str,
     cpu_threads: usize,
@@ -437,9 +476,7 @@ fn cmd_list_directory(
         list_dir(&canonical).map_err(|e| format!("No se pudo leer la carpeta: {e}"))?;
     sort_entries(&mut entries, parse_sort(sort.as_deref()));
 
-    let parent = canonical
-        .parent()
-        .map(|p| p.to_string_lossy().into_owned());
+    let parent = canonical.parent().map(|p| p.to_string_lossy().into_owned());
     let base_str = canonical.to_string_lossy().into_owned();
     let needs_sep = !base_str.ends_with('\\') && !base_str.ends_with('/');
 
@@ -453,11 +490,7 @@ fn cmd_list_directory(
                 full.push('\\');
             }
             full.push_str(&e.0);
-            let ext = if is_dir {
-                String::new()
-            } else {
-                ext_of(&e.0)
-            };
+            let ext = if is_dir { String::new() } else { ext_of(&e.0) };
             let kind = if is_dir { None } else { kind_of(&e.0) };
             DirEntryDto {
                 name: e.0,
@@ -536,7 +569,10 @@ fn cmd_hash_file(path: String) -> Result<HashResponse, String> {
     let start = Instant::now();
     let p = PathBuf::from(path.trim());
     if is_cloud_only(&p) {
-        return Err("Archivo solo en la nube (OneDrive CLOUD_ONLY): no se descarga para calcular SHA-256.".into());
+        return Err(
+            "Archivo solo en la nube (OneDrive CLOUD_ONLY): no se descarga para calcular SHA-256."
+                .into(),
+        );
     }
     let bytes = fs::metadata(&p)
         .map_err(|e| format!("No se puede leer el archivo: {e}"))?
@@ -595,7 +631,9 @@ fn cmd_probe_files(paths: Vec<String>) -> Result<Vec<FileProbeItem>, String> {
                 video: None,
                 pdf: None,
                 ffprobe: None,
-                error: Some("Solo en la nube (OneDrive CLOUD_ONLY): no se descarga automáticamente.".into()),
+                error: Some(
+                    "Solo en la nube (OneDrive CLOUD_ONLY): no se descarga automáticamente.".into(),
+                ),
             });
             continue;
         }
@@ -760,7 +798,11 @@ fn cmd_quick_look(
         is_dir,
         cloud_only: false,
         size,
-        human_size: if is_dir { "—".to_owned() } else { human_size(size) },
+        human_size: if is_dir {
+            "—".to_owned()
+        } else {
+            human_size(size)
+        },
         media_url,
         image,
         video,
@@ -787,7 +829,11 @@ fn cmd_convert_images(
     }
     let start = Instant::now();
     let inputs: Vec<PathBuf> = paths.iter().map(|s| PathBuf::from(s.trim())).collect();
-    let bg = match background.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let bg = match background
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(hex) => parse_background(hex)?,
         None => [255, 255, 255],
     };
@@ -1081,13 +1127,16 @@ fn fast_boot_info(
     let initial_descriptor = if let Some(ref open_path) = initial_open {
         let p = Path::new(open_path);
         state
-            .ensure_media()
-            .and_then(|srv| srv.describe(p).ok())
+            .descriptor
+            .get_or_init(|| state.ensure_media().and_then(|srv| srv.describe(p).ok()))
+            .clone()
     } else {
         None
     };
 
     Ok(FastBootInfo {
+        preloaded: state.preloaded && is_main,
+        native_panel: cfg!(windows) && is_main && !state.preloaded,
         app_version: env!("CARGO_PKG_VERSION"),
         rust_version: env!("NAVAJA_RUSTC_VERSION"),
         cpu_threads: std::thread::available_parallelism()
@@ -1269,6 +1318,10 @@ fn toggle_fullscreen(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, AppState>,
 ) -> Result<WindowMetrics, String> {
+    // Sincronizar la visibilidad de Tao antes de que recalcule los estilos.
+    if state.preloaded && window.label() == "main" {
+        window.show().map_err(|e| e.to_string())?;
+    }
     let cur = window.is_fullscreen().unwrap_or(false);
     window.set_fullscreen(!cur).map_err(|e| e.to_string())?;
     Ok(metrics_of(&window, &state))
@@ -1286,7 +1339,11 @@ fn hide_to_tray(
     state: tauri::State<'_, AppState>,
 ) -> Result<WindowMetrics, String> {
     state.hidden_in_tray.store(true, Ordering::Release);
-    window.hide().map_err(|e| e.to_string())?;
+    let host = window
+        .app_handle()
+        .get_window(window.label())
+        .ok_or("Ventana cerrada")?;
+    instance::hide(&host).map_err(|e| e.to_string())?;
     mark_timing("oculta en bandeja");
     Ok(metrics_of(&window, &state))
 }
@@ -1429,13 +1486,7 @@ async fn convert_images(
 ) -> Result<ConvertBatchResponse, String> {
     tauri::async_runtime::spawn_blocking(move || {
         cmd_convert_images(
-            paths,
-            format,
-            quality,
-            max_side,
-            background,
-            output_dir,
-            overwrite,
+            paths, format, quality, max_side, background, output_dir, overwrite,
         )
     })
     .await
@@ -1654,7 +1705,10 @@ fn run_smoke() -> Result<Value, String> {
     let merged_pdf = tmp.path().join("merged.pdf");
     let merge_res = pdf_merge(&[pdf_a, pdf_b], &merged_pdf).map_err(|e| e.to_string())?;
     if merge_res.pages != 5 {
-        return Err(format!("pdf_merge esperaba 5 páginas, obtuvo {}", merge_res.pages));
+        return Err(format!(
+            "pdf_merge esperaba 5 páginas, obtuvo {}",
+            merge_res.pages
+        ));
     }
     let extracted_pdf = tmp.path().join("extracted.pdf");
     let extract_res =
@@ -1788,10 +1842,25 @@ fn main() -> ExitCode {
     }
 
     let initial_open = parse_initial_open_arg();
+    let preloaded = env::args().any(|a| a == "--precargar");
+    let Ok(addr) = instance::address() else {
+        return ExitCode::FAILURE;
+    };
+    let listener = if preloaded {
+        match std::net::TcpListener::bind(addr) {
+            Ok(listener) => Some(listener),
+            Err(_) => return ExitCode::FAILURE,
+        }
+    } else {
+        if instance::forward(addr, &instance::Request::new(initial_open.as_deref())).is_ok() {
+            return ExitCode::SUCCESS;
+        }
+        None
+    };
     let tray_mode = Arc::new(AtomicBool::new(
-        env::var("NAVAJA_TRAY").ok().as_deref() == Some("1"),
+        preloaded || env::var("NAVAJA_TRAY").ok().as_deref() == Some("1"),
     ));
-    let hidden_in_tray = Arc::new(AtomicBool::new(false));
+    let hidden_in_tray = Arc::new(AtomicBool::new(preloaded));
     let frontend_ready = Arc::new(AtomicBool::new(false));
     let early_drag_active = Arc::new(AtomicBool::new(false));
     let pending_early_drops = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -1801,12 +1870,25 @@ fn main() -> ExitCode {
 
     // Pre-cargar un único MediaServer en paralelo con la creación del WebView2 (nunca bloquea el arranque).
     let media_bg = media_cell.clone();
+    let descriptor = Arc::new(OnceLock::new());
+    let ready = descriptor.clone();
+    let path = initial_open.clone();
     std::thread::spawn(move || {
-        let _ = media_bg.get_or_init(|| MediaServer::start().ok().map(Arc::new));
+        let server = media_bg.get_or_init(|| MediaServer::start().ok().map(Arc::new));
+        if let (Some(srv), Some(path)) = (server, path) {
+            ready.get_or_init(|| srv.describe(Path::new(&path)).ok());
+        }
     });
 
+    #[cfg(windows)]
+    let preview = initial_open
+        .clone()
+        .filter(|_| !preloaded)
+        .map(startup::prepare);
     let open_for_setup = initial_open.clone();
     let state = AppState {
+        descriptor,
+        preloaded,
         media: media_cell,
         initial_open,
         tray_mode: tray_mode.clone(),
@@ -1821,6 +1903,7 @@ fn main() -> ExitCode {
 
     let result = tauri::Builder::default()
         .manage(state)
+        .manage(instance::Inbox(Mutex::new(Some(Vec::new()))))
         .setup(move |app| {
             let url = if open_for_setup.is_some() {
                 "index.html?viewer=1"
@@ -1832,54 +1915,85 @@ fn main() -> ExitCode {
                 .and_then(|p| Path::new(p).file_name())
                 .map(|n| format!("Navaja · {}", n.to_string_lossy()))
                 .unwrap_or_else(|| "Navaja".to_owned());
-            let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App(url.into()))
+            let dark = tauri::window::Color(11, 11, 12, 255);
+            let win = tauri::window::WindowBuilder::new(app, "main")
                 .title(&title)
                 .inner_size(1280.0, 800.0)
                 .min_inner_size(960.0, 600.0)
-                .theme(Some(tauri::Theme::Dark));
+                .visible(!preloaded)
+                .focused(false)
+                .background_color(dark)
+                .theme(Some(tauri::Theme::Dark))
+                .build()?;
+            mark_timing("ventana creada");
+            if let Some(listener) = listener {
+                instance::tray(app)?;
+                instance::serve(listener, app.handle().clone());
+            } else {
+                #[cfg(windows)]
+                startup::install(win.hwnd()?.0.cast(), preview)?;
+                #[cfg(not(windows))]
+                win.set_focus()?;
+            }
+            let mut builder =
+                tauri::webview::WebviewBuilder::new("main", WebviewUrl::App(url.into()))
+                    .auto_resize()
+                    .focused(false)
+                    .background_color(dark);
             if let Some(dir) = webview_data_dir() {
                 builder = builder.data_directory(dir);
             }
-            let _win = builder.build()?;
-            mark_timing("ventana creada");
+            let view = win.add_child(
+                builder,
+                tauri::PhysicalPosition::new(0, 0),
+                win.inner_size()?,
+            )?;
+            view.set_size(win.inner_size()?)?;
+            mark_timing("webview creada");
             Ok(())
         })
-        .on_window_event(move |window, event| match event {
-            WindowEvent::DragDrop(DragDropEvent::Enter { .. }) => {
-                if window.label() == "main" && !frontend_ready.load(Ordering::Acquire) {
-                    early_drag_active.store(true, Ordering::Release);
-                }
-            }
-            WindowEvent::DragDrop(DragDropEvent::Leave) => {
-                if window.label() == "main" {
-                    early_drag_active.store(false, Ordering::Release);
-                }
-            }
-            WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
-                if window.label() == "main" {
-                    early_drag_active.store(false, Ordering::Release);
-                    let strs: Vec<String> = paths
-                        .iter()
-                        .map(|p| p.to_string_lossy().into_owned())
-                        .collect();
-                    if !frontend_ready.load(Ordering::Acquire) {
-                        let mut q = pending_early_drops.lock().unwrap();
-                        for s in strs {
-                            if !q.iter().any(|e| e.eq_ignore_ascii_case(&s)) {
-                                q.push(s);
-                            }
-                        }
-                    } else {
-                        let _ = window.emit("navaja-native-drop", strs);
+        .on_webview_event(move |webview, event| {
+            let window = webview.window();
+            match event {
+                tauri::WebviewEvent::DragDrop(DragDropEvent::Enter { .. }) => {
+                    if window.label() == "main" && !frontend_ready.load(Ordering::Acquire) {
+                        early_drag_active.store(true, Ordering::Release);
                     }
                 }
+                tauri::WebviewEvent::DragDrop(DragDropEvent::Leave) => {
+                    if window.label() == "main" {
+                        early_drag_active.store(false, Ordering::Release);
+                    }
+                }
+                tauri::WebviewEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
+                    if window.label() == "main" {
+                        early_drag_active.store(false, Ordering::Release);
+                        let strs: Vec<String> = paths
+                            .iter()
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .collect();
+                        if !frontend_ready.load(Ordering::Acquire) {
+                            let mut q = pending_early_drops.lock().unwrap();
+                            for s in strs {
+                                if !q.iter().any(|e| e.eq_ignore_ascii_case(&s)) {
+                                    q.push(s);
+                                }
+                            }
+                        } else {
+                            let _ = window.emit("navaja-native-drop", strs);
+                        }
+                    }
+                }
+                _ => {}
             }
+        })
+        .on_window_event(move |window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {
                 if window.label() == "main" {
                     if tray_mode.load(Ordering::Acquire) {
                         api.prevent_close();
                         hidden_in_tray.store(true, Ordering::Release);
-                        let _ = window.hide();
+                        let _ = instance::hide(window);
                         mark_timing("oculta en bandeja");
                     } else {
                         // Cierre limpio inmediato: no reabrir ni dejar procesos WebView2 colgados.
@@ -1892,6 +2006,8 @@ fn main() -> ExitCode {
         })
         .invoke_handler(tauri::generate_handler![
             fast_boot_info,
+            finish_startup,
+            instance::resident_ready,
             mark_timing_event,
             load_places_and_drives,
             open_media_descriptor,
@@ -1949,7 +2065,17 @@ mod tests {
         assert_eq!(report["checks"]["pdf_merge_extract"]["merged_pages"], 5);
         assert_eq!(report["checks"]["pdf_merge_extract"]["extracted_pages"], 3);
         assert_eq!(report["checks"]["hevc_plan"]["is_hevc"], true);
-        assert!(report["checks"]["drives_and_places"]["drives"].as_u64().unwrap() >= 1);
-        assert!(report["checks"]["drives_and_places"]["quick_places"].as_u64().unwrap() >= 1);
+        assert!(
+            report["checks"]["drives_and_places"]["drives"]
+                .as_u64()
+                .unwrap()
+                >= 1
+        );
+        assert!(
+            report["checks"]["drives_and_places"]["quick_places"]
+                .as_u64()
+                .unwrap()
+                >= 1
+        );
     }
 }

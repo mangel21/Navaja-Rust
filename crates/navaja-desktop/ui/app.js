@@ -163,7 +163,7 @@
 
   function markTiming(label) {
     if (invoke) {
-      invoke("mark_timing_event", { label }).catch(() => {});
+      return invoke("mark_timing_event", { label }).catch(() => {});
     }
   }
 
@@ -751,7 +751,10 @@
     }
   }
 
-  async function openInViewer(pathOrDescriptor) {
+  // El segundo callback llega después de la composición del primer frame.
+  const painted = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
+  async function openInViewer(pathOrDescriptor, initial = false) {
     const reqId = ++state.viewerReqId;
     state.viewerPlan = null;
     state.viewerFrameVerified = false;
@@ -789,21 +792,21 @@
     if (desc.kind === "image" && desc.media_url) {
       imgEl.hidden = false;
       imgEl.src = desc.media_url;
-      imgEl.decode().then(() => {
-        if (state.viewerReqId !== reqId) return;
+      try {
+        await imgEl.decode();
+        if (state.viewerReqId !== reqId) return desc;
         $("viewer-info").textContent = `${imgEl.naturalWidth}×${imgEl.naturalHeight} · ${formatBytes(desc.size)}`;
-        requestAnimationFrame(() => {
-          if (state.viewerReqId !== reqId) return;
-          state.viewerFrameVerified = imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0;
-          if (!state.viewerFirstMarkSent) {
-            state.viewerFirstMarkSent = true;
-            markTiming("foto visible");
-            markTiming(`se ve ${desc.name}`);
-          }
-        });
-      }).catch((e) => {
-        state.viewerError = String(e);
-      });
+        await painted();
+        if (state.viewerReqId !== reqId) return desc;
+        state.viewerFrameVerified = imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0;
+        if (!initial && state.viewerFrameVerified) {
+          state.viewerFirstMarkSent = true;
+          await markTiming("foto visible");
+          await markTiming("se ve " + desc.name);
+        }
+      } catch (e) {
+        if (state.viewerReqId === reqId) state.viewerError = String(e);
+      }
       return desc;
     }
 
@@ -942,7 +945,12 @@
     if (!cleaned.length) return;
 
     const existing = new Set(state.queue.map((q) => q.path.toLowerCase()));
-    const fresh = cleaned.filter((p) => !existing.has(p.toLowerCase()));
+    const fresh = cleaned.filter((p) => {
+      const key = p.toLowerCase();
+      if (existing.has(key)) return false;
+      existing.add(key);
+      return true;
+    });
     if (!fresh.length) {
       showToast("Esos archivos ya están en el lote.");
       return;
@@ -953,6 +961,7 @@
       let sawVideo = false;
       let sawImage = false;
       for (const item of probed) {
+        if (state.queue.some(q => q.path.toLowerCase() === item.path.toLowerCase())) continue;
         if (item.kind === "video") sawVideo = true;
         if (item.kind === "image") sawImage = true;
         let meta = item.human_size;
@@ -1373,36 +1382,59 @@
     populateStaticCatalog(b);
     updateTopbar();
 
-    // Primer control interactivo listo (teclado, arrastre, clic) SIN esperar ffmpeg ni discos.
-    requestAnimationFrame(() => {
-      state.uiMounted = true;
-      markTiming("entrada disponible");
-      const buffered = [...(b.pending_early_drops || []), ...state.earlyDropQueue];
-      state.earlyDropQueue = [];
-      if (buffered.length) {
-        handleIncomingDrop(buffered);
-      }
-    });
-
-    const queryPath = params.get("path");
-    if (b.initial_descriptor) {
-      await openInViewer(b.initial_descriptor);
-      markTiming("todo montado");
-      return;
+    if (b.preloaded) {
+      await listen("navaja-instance", async ({payload}) => {
+        if (payload.open && payload.paths.length) {
+          state.viewerOnly = true;
+          $("shell").classList.add("viewer-only");
+          try {
+            await openInViewer(payload.paths[0]);
+          } catch (error) {
+            showToast(String(error));
+          }
+        } else if (payload.paths.length) {
+          handleIncomingDrop(payload.paths);
+        } else {
+          setView("files");
+        }
+      });
     }
-    if (queryPath) {
-      await openInViewer(queryPath);
-      markTiming("todo montado");
-      return;
+    const initial = b.initial_descriptor || params.get("path");
+    const directory = initial ? null : loadTabDirectory(activeTab(), b.default_dir);
+    const desc = initial ? await openInViewer(initial, true) : null;
+    // Una WebView oculta en bandeja no recibe requestAnimationFrame.
+    if (!b.preloaded && (!desc || desc.kind !== "image" || !state.viewerFrameVerified)) {
+      await painted();
+    }
+    const early = b.native_panel ? await invoke("finish_startup") : {};
+    if (!b.native_panel && !b.preloaded) await markTiming("entrada disponible");
+    if (desc?.kind === "image" && state.viewerFrameVerified) {
+      state.viewerFirstMarkSent = true;
+      if (!early.photo) await markTiming("foto visible");
+      await markTiming("se ve " + desc.name);
     }
 
-    // Diferir listado de carpeta y lugares/unidades para que la entrada sea inmediata.
-    const tab = activeTab();
-    await loadTabDirectory(tab, b.default_dir);
-    setTimeout(async () => {
+    state.uiMounted = true;
+    const buffered = [...(early.paths || []), ...(b.pending_early_drops || []), ...state.earlyDropQueue];
+    state.earlyDropQueue = [];
+    if (buffered.length) handleIncomingDrop(buffered);
+    if (early.query != null) {
+      setView("files");
+      const input = $("fx-filter-input");
+      activeTab().searchMode = true;
+      $("fx-filter-box").dataset.mode = "deep";
+      input.placeholder = "Buscar recursivo (*patron*) + Enter";
+      input.value = early.query;
+      input.focus();
+      input.setSelectionRange(early.start, early.end);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    if (b.preloaded) await invoke("resident_ready");
+    if (directory) {
+      await directory;
       await loadPlacesAndDrivesDeferred();
-      markTiming("todo montado");
-    }, 30);
+    }
+    await markTiming(b.preloaded ? "precarga completa" : "todo montado");
   }
 
   // ========= MENÚ CONTEXTUAL =========
