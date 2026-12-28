@@ -4,16 +4,22 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+navaja-core.workspace = true
 rayon.workspace = true
 serde.workspace = true
 unicode-normalization = "0.1"
 sha2 = "0.10"
+
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_UI_Shell"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 tempfile.workspace = true
 
 [target.'cfg(not(windows))'.dependencies]
 natord = "1"
-

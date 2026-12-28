@@ -94,3 +94,37 @@ fn encoger_help_works() {
     assert!(stdout.contains("--mantener-fps"));
     assert!(stdout.contains("--copiar"));
 }
+
+#[test]
+fn pdf_subcommands() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let a = dir.join("uno.pdf");
+    let b = dir.join("dos.pdf");
+    navaja_pdf::create_synthetic_pdf(&a, 3, Some("Doc Uno"), Some("Autor")).unwrap();
+    navaja_pdf::create_synthetic_pdf(&b, 2, Some("Doc Dos"), None).unwrap();
+
+    let info = invoke(dir, &["pdf", "info", "uno.pdf"], true);
+    assert_eq!(info[0]["pages"], 3);
+    assert_eq!(info[0]["title"], "Doc Uno");
+
+    let merged = invoke(dir, &["pdf", "unir", "uno.pdf", "dos.pdf", "-o", "todo.pdf"], true);
+    assert_eq!(merged["ok"], true);
+    assert_eq!(merged["result"]["pages"], 5);
+
+    let extracted = invoke(
+        dir,
+        &["pdf", "extraer", "todo.pdf", "--paginas", "1-2, 5", "-o", "sel.pdf"],
+        true,
+    );
+    assert_eq!(extracted["ok"], true);
+    assert_eq!(extracted["result"]["pages"], 3);
+
+    let rotated = invoke(
+        dir,
+        &["pdf", "rotar", "sel.pdf", "--grados", "90", "--paginas", "1,3", "-o", "rot.pdf"],
+        true,
+    );
+    assert_eq!(rotated["ok"], true);
+    assert_eq!(rotated["result"]["pages"], 3);
+}

@@ -3,7 +3,7 @@ members = ["crates/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 
 [workspace.dependencies]
@@ -12,6 +12,7 @@ navaja-fs = { path = "crates/navaja-fs" }
 navaja-image = { path = "crates/navaja-image" }
 navaja-media = { path = "crates/navaja-media" }
 navaja-video = { path = "crates/navaja-video" }
+navaja-pdf = { path = "crates/navaja-pdf" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rayon = "1"
@@ -23,3 +24,4 @@ lto = "fat"
 codegen-units = 1
 opt-level = 3
 strip = true
+panic = "abort"

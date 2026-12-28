@@ -9,4 +9,7 @@ image.workspace = true
 rayon.workspace = true
 serde.workspace = true
 tempfile.workspace = true
-
+jpeg-encoder = { version = "0.7", features = ["simd"] }
+zune-png = "0.5"
+zune-core = "0.5"
+fast_image_resize = { version = "6", features = ["image"] }

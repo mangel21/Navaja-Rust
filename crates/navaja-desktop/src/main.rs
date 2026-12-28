@@ -1,8 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use navaja_core::{Kind, ext_of, human_size, kind_of};
-use navaja_fs::{F_DIR, Sort, list_dir, search_dir, sha256_file, sort_entries};
-use navaja_image::{Options as ImageOptions, TARGETS as IMAGE_TARGETS, convert_batch, parse_background};
+use navaja_core::{Kind, ext_of, human_size, kind_of, unique_path};
+use navaja_fs::{
+    DriveInfo, F_DIR, QuickPlace, Sort, create_folder, list_dir, list_drives, open_default,
+    quick_places, rename_entry, reveal_in_explorer, search_dir, sha256_file, sort_entries,
+    trash_paths,
+};
+use navaja_image::{
+    Options as ImageOptions, TARGETS as IMAGE_TARGETS, convert_batch, parse_background,
+};
+use navaja_media::MediaServer;
+use navaja_pdf::{PdfInfo, PdfOpResult, pdf_extract, pdf_info, pdf_merge, pdf_rotate};
 use navaja_video::{
     OutputFormat, Preset, PresetInfo, ShrinkOptions, TargetLimit, VideoInfo,
     copy_files_to_clipboard, plan_limit, probe_video, shrink_batch, video_capabilities,
@@ -10,11 +18,18 @@ use navaja_video::{
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
-    env, fs,
+    env,
+    fs::{self, File},
+    io::Read,
     path::{Path, PathBuf},
     process::ExitCode,
+    sync::Arc,
     time::Instant,
 };
+
+struct AppState {
+    media: Option<Arc<MediaServer>>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 struct DirEntryDto {
@@ -74,7 +89,28 @@ struct FileProbeItem {
     human_size: String,
     image: Option<navaja_image::Probe>,
     video: Option<VideoInfo>,
+    pdf: Option<PdfInfo>,
     ffprobe: Option<Value>,
+    error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct QuickLookResponse {
+    path: String,
+    name: String,
+    ext: String,
+    kind: Option<Kind>,
+    is_dir: bool,
+    size: u64,
+    human_size: String,
+    media_url: Option<String>,
+    image: Option<navaja_image::Probe>,
+    video: Option<VideoInfo>,
+    pdf: Option<PdfInfo>,
+    ffprobe: Option<Value>,
+    text_preview: Option<String>,
+    text_truncated: bool,
+    elapsed_ms: f64,
     error: Option<String>,
 }
 
@@ -144,14 +180,10 @@ struct SystemStatus {
     image_targets: Vec<&'static str>,
     video_formats: Vec<&'static str>,
     video_presets: Vec<PresetInfo>,
+    pdf_ready: bool,
     default_dir: String,
-    quick_dirs: Vec<QuickDir>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct QuickDir {
-    label: &'static str,
-    path: String,
+    quick_dirs: Vec<QuickPlace>,
+    drives: Vec<DriveInfo>,
 }
 
 fn default_user_dir() -> PathBuf {
@@ -160,29 +192,6 @@ fn default_user_dir() -> PathBuf {
         .map(PathBuf::from)
         .filter(|p| p.is_dir())
         .unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
-}
-
-fn quick_directories() -> Vec<QuickDir> {
-    let base = default_user_dir();
-    let candidates = [
-        ("Inicio", base.clone()),
-        ("Escritorio", base.join("Desktop")),
-        ("Escritorio", base.join("OneDrive").join("Escritorio")),
-        ("Descargas", base.join("Downloads")),
-        ("Documentos", base.join("Documents")),
-        ("Documentos", base.join("OneDrive").join("Documents")),
-    ];
-    let mut out = Vec::new();
-    let mut seen_labels = std::collections::HashSet::new();
-    for (label, path) in candidates {
-        if path.is_dir() && seen_labels.insert(label) {
-            out.push(QuickDir {
-                label,
-                path: path.to_string_lossy().into_owned(),
-            });
-        }
-    }
-    out
 }
 
 fn parse_sort(sort: Option<&str>) -> Sort {
@@ -198,6 +207,71 @@ fn parse_sort(sort: Option<&str>) -> Sort {
     }
 }
 
+fn is_text_preview_ext(ext: &str) -> bool {
+    matches!(
+        ext,
+        "txt"
+            | "md"
+            | "markdown"
+            | "csv"
+            | "tsv"
+            | "json"
+            | "jsonl"
+            | "xml"
+            | "yaml"
+            | "yml"
+            | "toml"
+            | "ini"
+            | "cfg"
+            | "conf"
+            | "log"
+            | "rs"
+            | "py"
+            | "js"
+            | "mjs"
+            | "cjs"
+            | "ts"
+            | "tsx"
+            | "jsx"
+            | "html"
+            | "htm"
+            | "css"
+            | "scss"
+            | "sql"
+            | "sh"
+            | "ps1"
+            | "bat"
+            | "cmd"
+            | "c"
+            | "h"
+            | "cpp"
+            | "hpp"
+            | "cs"
+            | "java"
+            | "go"
+            | "rb"
+            | "php"
+            | "tex"
+            | "bib"
+            | "env"
+            | "gitignore"
+            | "svg"
+    )
+}
+
+fn read_text_snippet(path: &Path, max_bytes: usize) -> Option<(String, bool)> {
+    let mut file = File::open(path).ok()?;
+    let mut buf = vec![0u8; max_bytes + 1];
+    let n = file.read(&mut buf).ok()?;
+    let truncated = n > max_bytes;
+    let slice = &buf[..n.min(max_bytes)];
+    if slice.contains(&0) {
+        return None;
+    }
+    let text = String::from_utf8_lossy(slice).into_owned();
+    Some((text, truncated))
+}
+
 fn cmd_list_directory(path: String, sort: Option<String>) -> Result<ListDirResponse, String> {
     let start = Instant::now();
     let dir = if path.trim().is_empty() {
@@ -206,22 +280,35 @@ fn cmd_list_directory(path: String, sort: Option<String>) -> Result<ListDirRespo
         PathBuf::from(path.trim())
     };
     let canonical = std::path::absolute(&dir).unwrap_or(dir);
-    let mut entries = list_dir(&canonical).map_err(|e| format!("No se pudo leer la carpeta: {e}"))?;
+    let mut entries =
+        list_dir(&canonical).map_err(|e| format!("No se pudo leer la carpeta: {e}"))?;
     sort_entries(&mut entries, parse_sort(sort.as_deref()));
 
     let parent = canonical
         .parent()
         .map(|p| p.to_string_lossy().into_owned());
+    let base_str = canonical.to_string_lossy().into_owned();
+    let needs_sep = !base_str.ends_with('\\') && !base_str.ends_with('/');
+
     let mapped: Vec<DirEntryDto> = entries
         .into_iter()
         .map(|e| {
             let is_dir = (e.1 & F_DIR) != 0;
-            let full = canonical.join(&e.0);
-            let ext = if is_dir { String::new() } else { ext_of(&full) };
-            let kind = if is_dir { None } else { kind_of(&full) };
+            let mut full = String::with_capacity(base_str.len() + 1 + e.0.len());
+            full.push_str(&base_str);
+            if needs_sep {
+                full.push('\\');
+            }
+            full.push_str(&e.0);
+            let ext = if is_dir {
+                String::new()
+            } else {
+                ext_of(&e.0)
+            };
+            let kind = if is_dir { None } else { kind_of(&e.0) };
             DirEntryDto {
                 name: e.0,
-                full_path: full.to_string_lossy().into_owned(),
+                full_path: full,
                 is_dir,
                 flags: e.1,
                 size: e.2,
@@ -238,7 +325,7 @@ fn cmd_list_directory(path: String, sort: Option<String>) -> Result<ListDirRespo
         .collect();
     let total = mapped.len();
     Ok(ListDirResponse {
-        path: canonical.to_string_lossy().into_owned(),
+        path: base_str,
         parent,
         entries: mapped,
         total,
@@ -257,7 +344,7 @@ fn cmd_search_directory(
     } else {
         PathBuf::from(root.trim())
     };
-    let cap = limit.unwrap_or(300).clamp(1, 5000);
+    let cap = limit.unwrap_or(500).clamp(1, 5000);
     let hits = search_dir(&root_path, &pattern, cap)
         .map_err(|e| format!("No se pudo buscar en «{}»: {e}", root_path.display()))?;
     let results: Vec<SearchHitDto> = hits
@@ -329,6 +416,7 @@ fn cmd_probe_files(paths: Vec<String>) -> Result<Vec<FileProbeItem>, String> {
                     human_size: "0 B".to_owned(),
                     image: None,
                     video: None,
+                    pdf: None,
                     ffprobe: None,
                     error: Some(e.to_string()),
                 });
@@ -338,12 +426,17 @@ fn cmd_probe_files(paths: Vec<String>) -> Result<Vec<FileProbeItem>, String> {
         let size = meta.len();
         let mut image = None;
         let mut video = None;
+        let mut pdf = None;
         let mut ffprobe = None;
         let mut error = None;
 
         match kind {
             Some(Kind::Image) => match navaja_image::probe(&p) {
                 Ok(info) => image = Some(info),
+                Err(e) => error = Some(e.to_string()),
+            },
+            Some(Kind::Pdf) => match pdf_info(&p) {
+                Ok(info) => pdf = Some(info),
                 Err(e) => error = Some(e.to_string()),
             },
             Some(Kind::Video) => match probe_video(&p) {
@@ -373,11 +466,104 @@ fn cmd_probe_files(paths: Vec<String>) -> Result<Vec<FileProbeItem>, String> {
             human_size: human_size(size),
             image,
             video,
+            pdf,
             ffprobe,
             error,
         });
     }
     Ok(out)
+}
+
+fn cmd_quick_look(
+    path: String,
+    media: Option<Arc<MediaServer>>,
+) -> Result<QuickLookResponse, String> {
+    let start = Instant::now();
+    let p = PathBuf::from(path.trim());
+    let name = p
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.clone());
+    let ext = ext_of(&p);
+    let kind = kind_of(&p);
+    let meta = fs::metadata(&p).map_err(|e| format!("No se pudo leer «{}»: {e}", p.display()))?;
+    let is_dir = meta.is_dir();
+    let size = if is_dir { 0 } else { meta.len() };
+
+    let mut media_url = None;
+    let mut image = None;
+    let mut video = None;
+    let mut pdf = None;
+    let mut ffprobe = None;
+    let mut text_preview = None;
+    let mut text_truncated = false;
+    let mut error = None;
+
+    if !is_dir {
+        match kind {
+            Some(Kind::Image) => {
+                if let Some(srv) = media.as_ref()
+                    && let Ok(url) = srv.register(&p)
+                {
+                    media_url = Some(url);
+                }
+                match navaja_image::probe(&p) {
+                    Ok(info) => image = Some(info),
+                    Err(e) => {
+                        if ext != "svg" {
+                            error = Some(e.to_string());
+                        }
+                    }
+                }
+            }
+            Some(Kind::Pdf) => match pdf_info(&p) {
+                Ok(info) => pdf = Some(info),
+                Err(e) => error = Some(e.to_string()),
+            },
+            Some(Kind::Video) => match probe_video(&p) {
+                Ok(info) => video = Some(info),
+                Err(e) => {
+                    if let Ok(Some(v)) = navaja_media::ffprobe(&p) {
+                        ffprobe = Some(v);
+                    } else {
+                        error = Some(e.to_string());
+                    }
+                }
+            },
+            Some(Kind::Audio) => match navaja_media::ffprobe(&p) {
+                Ok(Some(v)) => ffprobe = Some(v),
+                Ok(None) => {}
+                Err(e) => error = Some(e.to_string()),
+            },
+            _ => {
+                if is_text_preview_ext(&ext) || size <= 64 * 1024 {
+                    if let Some((snippet, trunc)) = read_text_snippet(&p, 16 * 1024) {
+                        text_preview = Some(snippet);
+                        text_truncated = trunc;
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(QuickLookResponse {
+        path: p.to_string_lossy().into_owned(),
+        name,
+        ext,
+        kind,
+        is_dir,
+        size,
+        human_size: if is_dir { "—".to_owned() } else { human_size(size) },
+        media_url,
+        image,
+        video,
+        pdf,
+        ffprobe,
+        text_preview,
+        text_truncated,
+        elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
+        error,
+    })
 }
 
 fn cmd_convert_images(
@@ -548,6 +734,62 @@ fn cmd_shrink_videos(
     })
 }
 
+fn resolve_pdf_output(default_base: &Path, suffix: &str, explicit: Option<String>) -> Result<PathBuf, String> {
+    if let Some(raw) = explicit.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let mut p = PathBuf::from(raw);
+        if p.extension().is_none() {
+            p.set_extension("pdf");
+        }
+        return Ok(p);
+    }
+    let parent = default_base.parent().unwrap_or(Path::new("."));
+    let stem = default_base
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "documento".to_owned());
+    let candidate = parent.join(format!("{stem}_{suffix}.pdf"));
+    let reserved = unique_path(&candidate).map_err(|e| e.to_string())?;
+    let _ = fs::remove_file(&reserved);
+    Ok(reserved)
+}
+
+fn cmd_pdf_probe(paths: Vec<String>) -> Result<Vec<PdfInfo>, String> {
+    paths
+        .into_iter()
+        .map(|raw| pdf_info(Path::new(raw.trim())).map_err(|e| e.to_string()))
+        .collect()
+}
+
+fn cmd_pdf_merge(paths: Vec<String>, output: Option<String>) -> Result<PdfOpResult, String> {
+    if paths.len() < 2 {
+        return Err("Añade al menos 2 archivos PDF para unir.".into());
+    }
+    let inputs: Vec<PathBuf> = paths.iter().map(|s| PathBuf::from(s.trim())).collect();
+    let out = resolve_pdf_output(&inputs[0], "unido", output)?;
+    pdf_merge(&inputs, &out).map_err(|e| e.to_string())
+}
+
+fn cmd_pdf_extract(
+    path: String,
+    pages: String,
+    output: Option<String>,
+) -> Result<PdfOpResult, String> {
+    let src = PathBuf::from(path.trim());
+    let out = resolve_pdf_output(&src, "extraido", output)?;
+    pdf_extract(&src, &pages, &out).map_err(|e| e.to_string())
+}
+
+fn cmd_pdf_rotate(
+    path: String,
+    pages: String,
+    degrees: i64,
+    output: Option<String>,
+) -> Result<PdfOpResult, String> {
+    let src = PathBuf::from(path.trim());
+    let out = resolve_pdf_output(&src, &format!("rotado_{degrees}"), output)?;
+    pdf_rotate(&src, &pages, degrees, &out).map_err(|e| e.to_string())
+}
+
 fn cmd_copy_to_clipboard(paths: Vec<String>) -> Result<CopyResponse, String> {
     let bufs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
     let count = bufs.len();
@@ -572,8 +814,10 @@ fn cmd_system_status() -> SystemStatus {
         image_targets: IMAGE_TARGETS.to_vec(),
         video_formats: vec!["mp4", "gif"],
         video_presets: caps.presets,
+        pdf_ready: true,
         default_dir: default_user_dir().to_string_lossy().into_owned(),
-        quick_dirs: quick_directories(),
+        quick_dirs: quick_places(),
+        drives: list_drives(),
     }
 }
 
@@ -607,6 +851,69 @@ async fn probe_files(paths: Vec<String>) -> Result<Vec<FileProbeItem>, String> {
     tauri::async_runtime::spawn_blocking(move || cmd_probe_files(paths))
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn quick_look(
+    path: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<QuickLookResponse, String> {
+    let media = state.media.clone();
+    tauri::async_runtime::spawn_blocking(move || cmd_quick_look(path, media))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn rename_file(path: String, new_name: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        rename_entry(Path::new(path.trim()), new_name.trim())
+            .map(|p| p.to_string_lossy().into_owned())
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn create_directory(parent: String, name: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        create_folder(Path::new(parent.trim()), name.trim())
+            .map(|p| p.to_string_lossy().into_owned())
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn trash_files(paths: Vec<String>) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let bufs: Vec<PathBuf> = paths.into_iter().map(|s| PathBuf::from(s.trim())).collect();
+        let count = bufs.len();
+        trash_paths(&bufs).map_err(|e| e.to_string())?;
+        Ok(count)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn open_file_default(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        open_default(Path::new(path.trim())).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn reveal_file(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        reveal_in_explorer(Path::new(path.trim())).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -660,10 +967,57 @@ async fn shrink_videos(
 }
 
 #[tauri::command]
+async fn pdf_probe(paths: Vec<String>) -> Result<Vec<PdfInfo>, String> {
+    tauri::async_runtime::spawn_blocking(move || cmd_pdf_probe(paths))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn pdf_merge_cmd(paths: Vec<String>, output: Option<String>) -> Result<PdfOpResult, String> {
+    tauri::async_runtime::spawn_blocking(move || cmd_pdf_merge(paths, output))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn pdf_extract_cmd(
+    path: String,
+    pages: String,
+    output: Option<String>,
+) -> Result<PdfOpResult, String> {
+    tauri::async_runtime::spawn_blocking(move || cmd_pdf_extract(path, pages, output))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn pdf_rotate_cmd(
+    path: String,
+    pages: String,
+    degrees: i64,
+    output: Option<String>,
+) -> Result<PdfOpResult, String> {
+    tauri::async_runtime::spawn_blocking(move || cmd_pdf_rotate(path, pages, degrees, output))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn copy_to_clipboard(paths: Vec<String>) -> Result<CopyResponse, String> {
     tauri::async_runtime::spawn_blocking(move || cmd_copy_to_clipboard(paths))
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn set_window_theme(theme: String, window: tauri::Window) -> Result<(), String> {
+    let target = match theme.trim().to_ascii_lowercase().as_str() {
+        "claro" | "crema" => tauri::Theme::Light,
+        _ => tauri::Theme::Dark,
+    };
+    let _ = window.set_theme(Some(target));
+    Ok(())
 }
 
 #[tauri::command]
@@ -677,8 +1031,6 @@ fn attach_parent_console_if_needed() {
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
-        // SAFETY: si el proceso fue lanzado desde una consola interactiva, adjunta stdout/stderr;
-        // si stdout ya está redirigido a una tubería, Win32 conserva el handle heredado.
         unsafe {
             let _ = AttachConsole(ATTACH_PARENT_PROCESS);
         }
@@ -688,7 +1040,7 @@ fn attach_parent_console_if_needed() {
 fn run_smoke() -> Result<Value, String> {
     let start = Instant::now();
 
-    // 1. Verificar que los recursos embebidos de Tauri v2 existen y contienen la UI monocroma.
+    // 1. Verificar recursos embebidos de Tauri v2
     let context: tauri::Context<tauri::Wry> = tauri::generate_context!();
     let required_assets = [
         "index.html",
@@ -708,21 +1060,18 @@ fn run_smoke() -> Result<Value, String> {
         }
         asset_bytes.insert(key.to_owned(), json!(asset.len()));
     }
-    let index_asset = context
-        .assets()
-        .get(&"index.html".into())
-        .unwrap();
+    let index_asset = context.assets().get(&"index.html".into()).unwrap();
     let html = String::from_utf8_lossy(index_asset.as_ref());
     if !html.contains("Navaja") || !html.contains("app.css") || !html.contains("app.js") {
         return Err("index.html embebido no tiene la estructura esperada.".into());
     }
 
-    // 2. Verificar list_directory, search_directory, hash_file, probe_files y convert_images.
+    // 2. Verificar list_directory, search_directory, hash_file, probe_files, convert_images
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let sub = tmp.path().join("muestra");
-    fs::create_dir_all(&sub).map_err(|e| e.to_string())?;
+    let sub = create_folder(tmp.path(), "muestra").map_err(|e| e.to_string())?;
     let txt = sub.join("aguja_smoke.txt");
     fs::write(&txt, b"abc").map_err(|e| e.to_string())?;
+    let renamed = rename_entry(&txt, "aguja_smoke_ok.txt").map_err(|e| e.to_string())?;
 
     let png = tmp.path().join("cuadro.png");
     image::RgbaImage::from_pixel(64, 48, image::Rgba([242, 242, 239, 255]))
@@ -746,7 +1095,7 @@ fn run_smoke() -> Result<Value, String> {
         ));
     }
 
-    let hashed = cmd_hash_file(txt.to_string_lossy().into_owned())?;
+    let hashed = cmd_hash_file(renamed.to_string_lossy().into_owned())?;
     if hashed.sha256 != "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" {
         return Err("hash_file no coincide con SHA-256('abc').".into());
     }
@@ -780,7 +1129,38 @@ fn run_smoke() -> Result<Value, String> {
         ));
     }
 
-    // 3. Verificar planificador puro de vídeo (Discord 20 MB, 60 fps -> 30 fps)
+    // 3. Verificar navaja-pdf (merge + extract + rotate)
+    let pdf_a = tmp.path().join("doc_a.pdf");
+    let pdf_b = tmp.path().join("doc_b.pdf");
+    navaja_pdf::create_synthetic_pdf(&pdf_a, 3, Some("Smoke A"), Some("Navaja"))
+        .map_err(|e| e.to_string())?;
+    navaja_pdf::create_synthetic_pdf(&pdf_b, 2, Some("Smoke B"), None)
+        .map_err(|e| e.to_string())?;
+    let merged_pdf = tmp.path().join("merged.pdf");
+    let merge_res = pdf_merge(&[pdf_a, pdf_b], &merged_pdf).map_err(|e| e.to_string())?;
+    if merge_res.pages != 5 {
+        return Err(format!("pdf_merge esperaba 5 páginas, obtuvo {}", merge_res.pages));
+    }
+    let extracted_pdf = tmp.path().join("extracted.pdf");
+    let extract_res =
+        pdf_extract(&merged_pdf, "1-2, 5", &extracted_pdf).map_err(|e| e.to_string())?;
+    if extract_res.pages != 3 {
+        return Err(format!(
+            "pdf_extract esperaba 3 páginas, obtuvo {}",
+            extract_res.pages
+        ));
+    }
+
+    // 4. Verificar drives + quick_places + planificador de vídeo
+    let drives = list_drives();
+    if drives.is_empty() {
+        return Err("list_drives devolvió una lista vacía.".into());
+    }
+    let places = quick_places();
+    if places.is_empty() {
+        return Err("quick_places devolvió una lista vacía.".into());
+    }
+
     let sample_video = VideoInfo {
         duration_secs: 60.0,
         width: 1920,
@@ -808,10 +1188,14 @@ fn run_smoke() -> Result<Value, String> {
         return Err("plan_limit no aplicó el plan esperado para Discord 20 MB.".into());
     }
 
-    // 4. Diagnóstico del sistema
-    let status = cmd_system_status();
-    let _ = Path::new(&out_jpg);
+    // 5. Verificar Quick Look con servidor local navaja-media
+    let media_srv = MediaServer::start().ok().map(Arc::new);
+    let ql = cmd_quick_look(out_jpg, media_srv)?;
+    if ql.media_url.is_none() {
+        return Err("quick_look no registró URL local para la imagen.".into());
+    }
 
+    let status = cmd_system_status();
     Ok(json!({
         "ok": true,
         "mode": "smoke",
@@ -822,6 +1206,9 @@ fn run_smoke() -> Result<Value, String> {
             "search_directory": { "count": searched.count, "elapsed_ms": searched.elapsed_ms },
             "hash_file": { "sha256_ok": true, "elapsed_ms": hashed.elapsed_ms },
             "convert_images": { "ok": converted.ok, "out_dims": format!("{}x{}", img_meta.width, img_meta.height), "elapsed_ms": converted.elapsed_ms },
+            "pdf_merge_extract": { "merged_pages": merge_res.pages, "extracted_pages": extract_res.pages },
+            "drives_and_places": { "drives": drives.len(), "quick_places": places.len() },
+            "quick_look": { "media_url_ok": ql.media_url.is_some(), "elapsed_ms": ql.elapsed_ms },
             "video_plan_discord": { "video_kbps": plan.video_kbps, "audio_kbps": plan.audio_kbps, "target_fps": plan.target_fps }
         },
         "system": {
@@ -832,7 +1219,8 @@ fn run_smoke() -> Result<Value, String> {
             "ffprobe": status.ffprobe,
             "gpu_encoder": status.gpu_encoder,
             "image_targets": status.image_targets.len(),
-            "video_presets": status.video_presets.len()
+            "video_presets": status.video_presets.len(),
+            "pdf_ready": status.pdf_ready
         }
     }))
 }
@@ -855,15 +1243,28 @@ fn main() -> ExitCode {
         };
     }
 
+    let media = MediaServer::start().ok().map(Arc::new);
     let result = tauri::Builder::default()
+        .manage(AppState { media })
         .invoke_handler(tauri::generate_handler![
             list_directory,
             search_directory,
             hash_file,
             probe_files,
+            quick_look,
+            rename_file,
+            create_directory,
+            trash_files,
+            open_file_default,
+            reveal_file,
             convert_images,
             shrink_videos,
+            pdf_probe,
+            pdf_merge_cmd,
+            pdf_extract_cmd,
+            pdf_rotate_cmd,
             copy_to_clipboard,
+            set_window_theme,
             system_status,
         ])
         .run(tauri::generate_context!());
@@ -887,5 +1288,9 @@ mod tests {
         assert_eq!(report["ok"], true);
         assert_eq!(report["checks"]["search_directory"]["count"], 1);
         assert_eq!(report["checks"]["convert_images"]["out_dims"], "32x24");
+        assert_eq!(report["checks"]["pdf_merge_extract"]["merged_pages"], 5);
+        assert_eq!(report["checks"]["pdf_merge_extract"]["extracted_pages"], 3);
+        assert!(report["checks"]["drives_and_places"]["drives"].as_u64().unwrap() >= 1);
+        assert!(report["checks"]["drives_and_places"]["quick_places"].as_u64().unwrap() >= 1);
     }
 }

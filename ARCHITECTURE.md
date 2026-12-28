@@ -11,24 +11,25 @@ En la versión actual en Python (`main.py` + `pywebview`/WebView2 + `navaja/*.py
 4. **Distribución:** entorno virtual Python + dependencias nativas (PyMuPDF, Pillow, pillow-heif, pandas, trimesh, yt-dlp).
 
 Con Rust (`x86_64-pc-windows-msvc`, LTO `fat`, `codegen-units = 1`, `opt-level = 3`, `strip = true`):
-- Binario nativo único sin intérprete ni `.venv` (`navaja.exe` actual: **3,5 MB**).
+- Binario nativo único sin intérprete ni `.venv` (`navaja.exe` v0.3: **7,15 MiB** con SIMD + PDF + vídeo + CLI de agentes; `navaja-desktop.exe`: **11,34 MiB** Tauri v2).
 - Arranque de CLI en pocos milisegundos.
 - Paralelismo real en todos los núcleos con `rayon` para búsqueda recursiva, cálculo de tamaños y conversión de imágenes por lotes.
 - Integración directa con APIs Win32 (`windows` / `windows-sys`) sin `ctypes` ni capas intermedias.
 
-## Estado actual (v0.2 — CLI + Vídeo + App de escritorio Tauri v2)
+## Estado actual (v0.3 — Rendimiento SIMD/Win32, PDF puro Rust y Desktop v0.3)
 
 Espacio de trabajo Cargo organizado por responsabilidades:
 
 | Crate | Responsabilidad | Equivalente en Navaja Python |
 |---|---|---|
 | `crates/navaja-core` | Familias de archivos (`KINDS`), detección de extensión/visor, `parse_pages`, `human_size`, `size_change`, reserva atómica `unique_path` y protección de originales | `navaja/registry.py`, `navaja/jobs.py`, `parse_pages` |
-| `crates/navaja-fs` | Listado rápido de carpetas en un pase con atributos Win32 (incl. OneDrive `CLOUD_ONLY`), orden natural del Explorador, búsqueda recursiva paralela (`rayon`) con `*`/`?`, tamaño paralelo de carpetas y SHA-256 con búfer grande | `navaja/files.py` |
-| `crates/navaja-image` | Metadatos rápidos, conversión paralela en lote (`jpg`, `png`, `webp`, `bmp`, `gif`, `tiff`, `ico`, `tga`, `qoi`), reescalado `Lanczos3`, aplanado de transparencia sobre fondo, escritura atómica (temporal → renombrado) y miniaturas | `navaja/engines/image.py` |
+| `crates/navaja-fs` | Listado Win32 rápido (`FindFirstFileExW` + `FindExInfoBasic` + `FIND_FIRST_EX_LARGE_FETCH`), orden natural ASCII sin asignaciones (respaldo NFD para Unicode), búsqueda recursiva paralela con `rayon::scope` sin `PathBuf` en descartes, tamaño de carpetas, SHA-256 y operaciones nativas Win32 (`SHFileOperationW` Papelera, renombrado seguro, nueva carpeta, unidades, lugares rápidos, `ShellExecuteW` y Explorador) | `navaja/files.py`, `navaja/winshell.py` |
+| `crates/navaja-image` | Metadatos rápidos, ruta SIMD directa `zune-png` + `jpeg-encoder` (`simd`) + `fast_image_resize` (`Lanczos3`), conversión paralela en lote (`jpg`, `png`, `webp`, `bmp`, `gif`, `tiff`, `ico`, `tga`, `qoi`), aplanado alfa sin división, escritura atómica y miniaturas | `navaja/engines/image.py` |
+| `crates/navaja-pdf` | Motor PDF en Rust puro (`lopdf`): `pdf_info` (páginas, tamaño, título/autor/productor, cifrado), `pdf_merge` con materialización de atributos heredados, `pdf_extract` (orden exacto de `parse_pages`) y `pdf_rotate` (`90°/180°/270°`) | `navaja/engines/pdf.py` |
 | `crates/navaja-media` | Servidor HTTP/1.1 local (`127.0.0.1`) con token de sesión, soporte `Range: bytes=...` (`206 Partial Content`), mapa MIME completo y envoltorio `ffprobe` con `CREATE_NO_WINDOW` | `navaja/viewer.py`, `navaja/engines/media.py` (probe) |
 | `crates/navaja-video` | Planificador puro en Rust (`plan_limit`) con presets (Discord 20 MB, Nitro 50 MB, WhatsApp 64/16 MB, Messenger 25 MB, Correo 18 MB), escalera de resolución, regla 60→30 fps, HDR→SDR BT.709, remux rápido, bucle de 3 intentos, detección GPU (`h264_nvenc`/`qsv`/`amf` + fallback `libx264`), GIF 2 pasadas y portapapeles nativo Win32 `CF_HDROP` | `navaja/engines/media.py` (`video.limit`), `KingMrock/video-shrink` |
-| `crates/navaja-cli` | Binario `navaja.exe` (`clap`) con `formatos`, `info`, `convertir`, `encoger`, `ls`, `buscar`, `hash`, `paginas` y salida `--json` | `cli.py`, `navaja/cli.py` |
-| `crates/navaja-desktop` | Aplicación nativa Windows (`navaja-desktop.exe`) con **Tauri v2** (WebView2, compilación pura con Cargo sin Node/npm), UI monocroma fiel a `DESIGN.md` embebida en el binario, 8 comandos IPC y verificación `--smoke` sin ventana | `main.py` + `pywebview` + `ui/` |
+| `crates/navaja-cli` | Binario `navaja.exe` (`clap`) con `formatos`, `info`, `convertir`, `encoger`, `ls`, `buscar`, `hash`, `paginas`, `pdf info|unir|extraer|rotar`, salida con `BufWriter` (256 KB) y `--json` | `cli.py`, `navaja/cli.py` |
+| `crates/navaja-desktop` | Aplicación nativa Windows (`navaja-desktop.exe`) con **Tauri v2**, 4 vistas (**Archivos**, **Convertir**, **PDF**, **Sistema**), 4 temas (`DESIGN.md`: Negro, Grafito, Claro, Crema), explorador virtualizado con pestañas y Quick Look (`navaja-media`), 19 comandos IPC y verificación `--smoke` | `main.py` + `pywebview` + `ui/` |
 
 ## Hoja de ruta completa
 

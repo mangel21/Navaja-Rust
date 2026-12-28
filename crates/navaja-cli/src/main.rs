@@ -1,7 +1,11 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use navaja_core::{KINDS, Kind, human_size, kind_of, parse_pages, size_change};
-use navaja_fs::{F_DIR, Sort, list_dir, search_dir, sha256_file, sort_entries};
+use navaja_fs::{
+    F_DIR, Sort, find_duplicates, list_dir, map_folder, move_entries, safe_rename, safe_trash,
+    search_dir, sha256_file, sort_entries,
+};
 use navaja_image::{Options, TARGETS, convert_batch, parse_background, probe};
+use navaja_pdf::{pdf_extract, pdf_info, pdf_merge, pdf_rotate};
 use navaja_video::{
     OutputFormat, Preset, ShrinkOptions, TargetLimit, copy_files_to_clipboard, shrink_batch,
 };
@@ -163,6 +167,94 @@ enum Action {
         spec: String,
         total: usize,
     },
+    /// Operaciones nativas sobre archivos PDF (info, unir, extraer, rotar)
+    Pdf {
+        #[command(subcommand)]
+        accion: PdfAction,
+    },
+    /// Radiografía rápida de una carpeta (familias, top pesados y OneDrive solo-nube)
+    Mapa {
+        carpeta: PathBuf,
+        /// Profundidad máxima de subcarpetas (omitir = completa)
+        #[arg(long)]
+        profundidad: Option<usize>,
+        /// Número de archivos y carpetas más pesados a listar
+        #[arg(long, default_value_t = 15)]
+        top: usize,
+    },
+    /// Detecta archivos duplicados exactos (tamaño -> hash 4 KB -> SHA-256 paralelo)
+    Duplicados {
+        carpeta: PathBuf,
+        /// Tamaño mínimo en KB (por defecto 1 KB)
+        #[arg(long = "min-kb", default_value_t = 1)]
+        min_kb: u64,
+        /// Máximo de grupos de duplicados a devolver
+        #[arg(long, default_value_t = 200)]
+        limite: usize,
+    },
+    /// Envía archivos o carpetas a la Papelera de Windows (reversible)
+    Papelera {
+        #[arg(required = true)]
+        rutas: Vec<PathBuf>,
+        /// Muestra el plan sin enviar nada a la Papelera
+        #[arg(long)]
+        simular: bool,
+    },
+    /// Mueve archivos a una carpeta protegiendo colisiones (admite --simular)
+    Mover {
+        #[arg(required = true)]
+        rutas: Vec<PathBuf>,
+        #[arg(short = 'd', long = "destino")]
+        destino: PathBuf,
+        /// Permite sobrescribir archivos existentes en destino
+        #[arg(long)]
+        reemplazar: bool,
+        /// Muestra el plan sin mover ningún archivo
+        #[arg(long)]
+        simular: bool,
+    },
+    /// Renombra un archivo o carpeta de forma segura (admite --simular)
+    Renombrar {
+        ruta: PathBuf,
+        nuevo_nombre: String,
+        /// Muestra el plan sin renombrar nada
+        #[arg(long)]
+        simular: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum PdfAction {
+    /// Muestra páginas, tamaño y metadatos de uno o más PDF
+    Info {
+        #[arg(required = true)]
+        rutas: Vec<PathBuf>,
+    },
+    /// Une varios archivos PDF en uno solo
+    Unir {
+        #[arg(required = true)]
+        rutas: Vec<PathBuf>,
+        #[arg(short = 'o', long = "salida")]
+        salida: PathBuf,
+    },
+    /// Extrae páginas concretas (ej. "1-3, 5, 8-") a un nuevo PDF
+    Extraer {
+        archivo: PathBuf,
+        #[arg(long = "paginas", allow_hyphen_values = true)]
+        paginas: String,
+        #[arg(short = 'o', long = "salida")]
+        salida: PathBuf,
+    },
+    /// Rota las páginas indicadas 90, 180 o 270 grados
+    Rotar {
+        archivo: PathBuf,
+        #[arg(long = "grados")]
+        grados: i64,
+        #[arg(long = "paginas", default_value = "todas", allow_hyphen_values = true)]
+        paginas: String,
+        #[arg(short = 'o', long = "salida")]
+        salida: PathBuf,
+    },
 }
 
 fn expand(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
@@ -220,6 +312,7 @@ fn info(path: &Path) -> Result<Value> {
     let kind = kind_of(path);
     let meta = match kind {
         Some(Kind::Image) => probe(path).map(|p| json!(p)),
+        Some(Kind::Pdf) => pdf_info(path).map(|p| json!(p)),
         Some(Kind::Audio | Kind::Video) => navaja_media::ffprobe(path)
             .map(|value| value.unwrap_or_else(|| json!({"aviso":"FFprobe no está disponible."}))),
         _ => Ok(json!({})),
@@ -229,7 +322,7 @@ fn info(path: &Path) -> Result<Value> {
 }
 
 fn print_json(data: &impl serde::Serialize) -> Result<()> {
-    let mut out = io::BufWriter::new(io::stdout().lock());
+    let mut out = io::BufWriter::with_capacity(262_144, io::stdout().lock());
     serde_json::to_writer(&mut out, data)?;
     writeln!(out)?;
     out.flush()?;
@@ -440,17 +533,15 @@ fn run(cli: Cli) -> Result<bool> {
             if json {
                 print_json(&entries)?
             } else {
+                let mut out = io::BufWriter::with_capacity(262_144, io::stdout().lock());
                 for e in entries {
-                    println!(
-                        "{:>12}  {}",
-                        if e.1 & F_DIR != 0 {
-                            "<carpeta>".to_owned()
-                        } else {
-                            human_size(e.2)
-                        },
-                        e.0
-                    )
+                    if e.1 & F_DIR != 0 {
+                        writeln!(out, "{:>12}  {}", "<carpeta>", e.0)?;
+                    } else {
+                        writeln!(out, "{:>12}  {}", human_size(e.2), e.0)?;
+                    }
                 }
+                out.flush()?;
             }
         }
         Action::Buscar {
@@ -462,9 +553,11 @@ fn run(cli: Cli) -> Result<bool> {
             if json {
                 print_json(&paths)?
             } else {
+                let mut out = io::BufWriter::with_capacity(262_144, io::stdout().lock());
                 for path in paths {
-                    println!("{}", path.display())
+                    writeln!(out, "{}", path.display())?;
                 }
+                out.flush()?;
             }
         }
         Action::Hash { archivo } => {
@@ -488,6 +581,180 @@ fn run(cli: Cli) -> Result<bool> {
                         .collect::<Vec<_>>()
                         .join(", ")
                 )
+            }
+        }
+        Action::Pdf { accion } => match accion {
+            PdfAction::Info { rutas } => {
+                let paths = expand(rutas)?;
+                let mut rows = Vec::with_capacity(paths.len());
+                for p in &paths {
+                    let meta = pdf_info(p)?;
+                    if !json {
+                        println!(
+                            "{}  [{} pág. · {}{}{}]",
+                            p.display(),
+                            meta.pages,
+                            human_size(meta.bytes),
+                            meta.title
+                                .as_deref()
+                                .map(|t| format!(" · «{t}»"))
+                                .unwrap_or_default(),
+                            if meta.encrypted { " · cifrado" } else { "" }
+                        );
+                    }
+                    rows.push(meta);
+                }
+                if json {
+                    print_json(&rows)?;
+                }
+            }
+            PdfAction::Unir { rutas, salida } => {
+                let paths = expand(rutas)?;
+                let res = pdf_merge(&paths, &salida)?;
+                if json {
+                    print_json(&json!({ "ok": true, "op": "pdf.merge", "result": res }))?;
+                } else {
+                    println!(
+                        "Unidos {} PDF → {}  [{} pág. · {} · {} ms]",
+                        paths.len(),
+                        res.output.display(),
+                        res.pages,
+                        human_size(res.bytes),
+                        res.elapsed_ms
+                    );
+                }
+            }
+            PdfAction::Extraer {
+                archivo,
+                paginas,
+                salida,
+            } => {
+                let res = pdf_extract(&archivo, &paginas, &salida)?;
+                if json {
+                    print_json(&json!({ "ok": true, "op": "pdf.extract", "result": res }))?;
+                } else {
+                    println!(
+                        "{} → {}  [{} pág. · {} · {} ms]",
+                        archivo.display(),
+                        res.output.display(),
+                        res.pages,
+                        human_size(res.bytes),
+                        res.elapsed_ms
+                    );
+                }
+            }
+            PdfAction::Rotar {
+                archivo,
+                grados,
+                paginas,
+                salida,
+            } => {
+                let res = pdf_rotate(&archivo, &paginas, grados, &salida)?;
+                if json {
+                    print_json(&json!({ "ok": true, "op": "pdf.rotate", "result": res }))?;
+                } else {
+                    println!(
+                        "{} → {}  [rotado {}° · {} pág. · {} ms]",
+                        archivo.display(),
+                        res.output.display(),
+                        grados,
+                        res.pages,
+                        res.elapsed_ms
+                    );
+                }
+            }
+        },
+        Action::Mapa {
+            carpeta,
+            profundidad,
+            top,
+        } => {
+            let report = map_folder(&carpeta, profundidad, top)?;
+            if json {
+                print_json(&report)?;
+            } else {
+                println!(
+                    "{}  [{} archivos · {} carpetas · {} · {} solo-nube · {:.1} ms]",
+                    report.root,
+                    report.files,
+                    report.dirs,
+                    report.total_human,
+                    report.cloud_only_files,
+                    report.elapsed_ms
+                );
+                for b in &report.by_kind {
+                    println!("  {:<10} {:>6} archivos  {:>10}", b.kind, b.count, b.human);
+                }
+            }
+        }
+        Action::Duplicados {
+            carpeta,
+            min_kb,
+            limite,
+        } => {
+            let report = find_duplicates(&carpeta, min_kb.saturating_mul(1024), limite)?;
+            if json {
+                print_json(&report)?;
+            } else {
+                println!(
+                    "{} grupo(s) duplicado(s) · {} recuperables · {} archivos revisados ({} solo-nube omitidos) · {:.1} ms",
+                    report.total_groups,
+                    report.total_wasted_human,
+                    report.scanned_files,
+                    report.skipped_cloud_files,
+                    report.elapsed_ms
+                );
+                for g in &report.groups {
+                    println!("  {} ({} × {})", &g.sha256[..12], g.human, g.files.len());
+                    for f in &g.files {
+                        println!("    {f}");
+                    }
+                }
+            }
+        }
+        Action::Papelera { rutas, simular } => {
+            let plan = safe_trash(&rutas, simular)?;
+            if json {
+                print_json(&plan)?;
+            } else if simular {
+                println!(
+                    "[SIMULACIÓN] Se enviarían {} elemento(s) ({}) a la Papelera.",
+                    plan.count, plan.total_human
+                );
+            } else {
+                println!(
+                    "Enviados {} elemento(s) ({}) a la Papelera.",
+                    plan.count, plan.total_human
+                );
+            }
+        }
+        Action::Mover {
+            rutas,
+            destino,
+            reemplazar,
+            simular,
+        } => {
+            let steps = move_entries(&rutas, &destino, reemplazar, simular)?;
+            if json {
+                print_json(&json!({ "ok": true, "dry_run": simular, "steps": steps }))?;
+            } else {
+                for s in &steps {
+                    let prefix = if s.dry_run { "[SIMULACIÓN] " } else { "" };
+                    println!("{prefix}{} → {}", s.from, s.to);
+                }
+            }
+        }
+        Action::Renombrar {
+            ruta,
+            nuevo_nombre,
+            simular,
+        } => {
+            let step = safe_rename(&ruta, &nuevo_nombre, simular)?;
+            if json {
+                print_json(&json!({ "ok": true, "step": step }))?;
+            } else {
+                let prefix = if step.dry_run { "[SIMULACIÓN] " } else { "" };
+                println!("{prefix}{} → {}", step.from, step.to);
             }
         }
     }
