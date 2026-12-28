@@ -3,42 +3,42 @@
   src: url("fonts/barlow-latin-400-normal.woff2") format("woff2");
   font-weight: 400;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
 @font-face {
   font-family: "Barlow";
   src: url("fonts/barlow-latin-500-normal.woff2") format("woff2");
   font-weight: 500;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
 @font-face {
   font-family: "Barlow";
   src: url("fonts/barlow-latin-600-normal.woff2") format("woff2");
   font-weight: 600;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
 @font-face {
   font-family: "Barlow Semi Condensed";
   src: url("fonts/barlow-semi-condensed-latin-500-normal.woff2") format("woff2");
   font-weight: 500;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
 @font-face {
   font-family: "Barlow Semi Condensed";
   src: url("fonts/barlow-semi-condensed-latin-600-normal.woff2") format("woff2");
   font-weight: 600;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
 @font-face {
   font-family: "JetBrains Mono";
   src: url("fonts/jetbrains-mono-latin-400-normal.woff2") format("woff2");
   font-weight: 400;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
 
 /* 4 temas oficiales de DESIGN.md: Negro (defecto), Grafito, Claro, Crema */
@@ -201,6 +201,13 @@ html, body {
   grid-template-columns: 62px 1fr;
 }
 
+.shell.viewer-only {
+  grid-template-columns: 1fr;
+}
+.shell.viewer-only .rail {
+  display: none;
+}
+
 /* Rail izquierdo */
 .rail {
   background: var(--rail);
@@ -336,9 +343,126 @@ html, body {
 .status-dot.err { background: var(--err); }
 
 /* Superficie y vistas */
-.main { min-width: 0; min-height: 0; height: 100vh; }
+.main {
+  min-width: 0;
+  min-height: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+.topbar {
+  height: 34px;
+  min-height: 34px;
+  max-height: 34px;
+  flex: 0 0 34px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--rail);
+  border-bottom: 1px solid var(--line);
+}
+.topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.topbar-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.topbar-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+}
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.tb-btn {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--line-2);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg-2);
+  font: 500 12px/1 "Barlow", sans-serif;
+  cursor: pointer;
+}
+.tb-btn:hover { background: var(--raise); color: var(--fg); }
+.tb-btn[aria-pressed="true"] { background: var(--paper); border-color: var(--paper); color: var(--ink); }
+.tb-btn[hidden] { display: none; }
+
+.views-host {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
 .view { display: none; height: 100%; }
 .view.active { display: block; }
+
+.viewer-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--bg);
+}
+.viewer-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: var(--bg);
+}
+.viewer-img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  display: block;
+  image-orientation: from-image;
+}
+.viewer-img[hidden] { display: none; }
+.viewer-video {
+  max-width: 100%;
+  max-height: 100%;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #000;
+}
+.viewer-video[hidden] { display: none; }
+.viewer-notice {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 24px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+.viewer-notice[hidden] { display: none; }
+.viewer-foot {
+  height: 28px;
+  flex: 0 0 28px;
+  padding: 0 12px;
+  border-top: 1px solid var(--line);
+  background: var(--rail);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
 
 .workspace {
   display: grid;
@@ -867,6 +991,7 @@ html, body {
   max-height: 240px;
   object-fit: contain;
   display: block;
+  image-orientation: from-image;
 }
 
 .ql-text {

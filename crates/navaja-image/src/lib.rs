@@ -24,6 +24,7 @@ pub struct Probe {
     pub height: u32,
     pub format: String,
     pub has_alpha: bool,
+    pub orientation: u8,
     pub bytes: u64,
 }
 
@@ -32,13 +33,22 @@ pub fn probe(path: &Path) -> io::Result<Probe> {
     let format = reader
         .format()
         .ok_or_else(|| io::Error::other("Formato de imagen desconocido."))?;
-    let decoder = reader.into_decoder().map_err(io::Error::other)?;
-    let (width, height) = decoder.dimensions();
+    let mut decoder = reader.into_decoder().map_err(io::Error::other)?;
+    let (raw_w, raw_h) = decoder.dimensions();
+    let orient = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let orient_num = orient.to_exif();
+    let (width, height) = match orient_num {
+        5..=8 => (raw_h, raw_w),
+        _ => (raw_w, raw_h),
+    };
     Ok(Probe {
         width,
         height,
         format: format!("{format:?}").to_lowercase(),
         has_alpha: decoder.color_type().has_alpha(),
+        orientation: orient_num,
         bytes: fs::metadata(path)?.len(),
     })
 }

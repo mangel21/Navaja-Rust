@@ -2,33 +2,120 @@
 
 use navaja_core::{Kind, ext_of, human_size, kind_of, unique_path};
 use navaja_fs::{
-    DriveInfo, F_DIR, QuickPlace, Sort, create_folder, list_dir, list_drives, open_default,
-    quick_places, rename_entry, reveal_in_explorer, search_dir, sha256_file, sort_entries,
-    trash_paths,
+    DriveInfo, F_DIR, QuickPlace, Sort, create_folder, is_cloud_only, list_dir, list_drives,
+    open_default, quick_places, rename_entry, reveal_in_explorer, search_dir, sha256_file,
+    sort_entries, trash_paths,
 };
 use navaja_image::{
     Options as ImageOptions, TARGETS as IMAGE_TARGETS, convert_batch, parse_background,
 };
-use navaja_media::MediaServer;
+use navaja_media::{
+    MediaDescriptor, MediaServer, PlaybackAnalysis, PlaybackPlanKind, TranscodeMode, VersionKey,
+    classify_playback_plan,
+};
 use navaja_pdf::{PdfInfo, PdfOpResult, pdf_extract, pdf_info, pdf_merge, pdf_rotate};
 use navaja_video::{
     OutputFormat, Preset, PresetInfo, ShrinkOptions, TargetLimit, VideoInfo,
-    copy_files_to_clipboard, plan_limit, probe_video, shrink_batch, video_capabilities,
+    copy_files_to_clipboard, plan_limit, presets_catalog, probe_video, shrink_batch,
+    video_capabilities,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     env,
-    fs::{self, File},
-    io::Read,
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
     path::{Path, PathBuf},
     process::ExitCode,
-    sync::Arc,
-    time::Instant,
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use tauri::{DragDropEvent, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 struct AppState {
-    media: Option<Arc<MediaServer>>,
+    media: Arc<OnceLock<Option<Arc<MediaServer>>>>,
+    initial_open: Option<String>,
+    tray_mode: Arc<AtomicBool>,
+    hidden_in_tray: Arc<AtomicBool>,
+    frontend_ready: Arc<AtomicBool>,
+    early_drag_active: Arc<AtomicBool>,
+    pending_early_drops: Arc<Mutex<Vec<String>>>,
+    delay_list_ms: u64,
+    muted: bool,
+    next_viewer_id: Arc<AtomicUsize>,
+}
+
+impl AppState {
+    fn ensure_media(&self) -> Option<Arc<MediaServer>> {
+        self.media
+            .get_or_init(|| MediaServer::start().ok().map(Arc::new))
+            .clone()
+    }
+}
+
+fn timing_log_path() -> Option<PathBuf> {
+    if env::var("NAVAJA_TIMING").ok().as_deref() != Some("1") {
+        return None;
+    }
+    let home = env::var_os("NAVAJA_HOME").map(PathBuf::from)?;
+    Some(home.join("arranque.log"))
+}
+
+fn mark_timing(label: &str) {
+    let Some(path) = timing_log_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "{now:.6}\t{label}");
+    }
+}
+
+fn parse_initial_open_arg() -> Option<String> {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if (a == "--abrir" || a == "--open") && i + 1 < args.len() {
+            return Some(args[i + 1].clone());
+        }
+        if !a.starts_with('-') {
+            let p = Path::new(a);
+            if p.is_file() {
+                return Some(a.to_owned());
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn parse_env_u64(name: &str) -> u64 {
+    env::var(name)
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+fn window_hwnd_u64(window: &tauri::WebviewWindow) -> u64 {
+    #[cfg(windows)]
+    {
+        window.hwnd().map(|h| h.0 as usize as u64).unwrap_or(0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        0
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -87,6 +174,7 @@ struct FileProbeItem {
     kind: Option<Kind>,
     size: u64,
     human_size: String,
+    cloud_only: bool,
     image: Option<navaja_image::Probe>,
     video: Option<VideoInfo>,
     pdf: Option<PdfInfo>,
@@ -101,6 +189,7 @@ struct QuickLookResponse {
     ext: String,
     kind: Option<Kind>,
     is_dir: bool,
+    cloud_only: bool,
     size: u64,
     human_size: String,
     media_url: Option<String>,
@@ -166,6 +255,35 @@ struct CopyResponse {
     copied: usize,
 }
 
+/// Arranque ultrarrápido (<1 ms): sin procesos externos (`ffmpeg`/`ffprobe`) ni enumeración de discos.
+#[derive(Debug, Clone, Serialize)]
+struct FastBootInfo {
+    app_version: &'static str,
+    rust_version: &'static str,
+    cpu_threads: usize,
+    os: &'static str,
+    arch: &'static str,
+    default_dir: String,
+    image_targets: Vec<&'static str>,
+    video_formats: Vec<&'static str>,
+    video_presets: Vec<PresetInfo>,
+    pdf_ready: bool,
+    hwnd: u64,
+    window_label: String,
+    tray_mode: bool,
+    muted: bool,
+    initial_open: Option<String>,
+    initial_descriptor: Option<MediaDescriptor>,
+    early_drag_active: bool,
+    pending_early_drops: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct PlacesAndDrives {
+    quick_dirs: Vec<QuickPlace>,
+    drives: Vec<DriveInfo>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 struct SystemStatus {
     app_version: &'static str,
@@ -186,7 +304,35 @@ struct SystemStatus {
     drives: Vec<DriveInfo>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct WindowMetrics {
+    label: String,
+    hwnd: u64,
+    is_fullscreen: bool,
+    is_visible: bool,
+    hidden_in_tray: bool,
+    tray_mode: bool,
+    outer_x: i32,
+    outer_y: i32,
+    outer_w: u32,
+    outer_h: u32,
+    scale_factor: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ViewerWindowInfo {
+    label: String,
+    hwnd: u64,
+    path: String,
+}
+
 fn default_user_dir() -> PathBuf {
+    if let Some(custom) = env::var_os("NAVAJA_START_DIR") {
+        let p = PathBuf::from(custom);
+        if p.is_dir() {
+            return p;
+        }
+    }
     env::var_os("USERPROFILE")
         .or_else(|| env::var_os("HOME"))
         .map(PathBuf::from)
@@ -272,8 +418,15 @@ fn read_text_snippet(path: &Path, max_bytes: usize) -> Option<(String, bool)> {
     Some((text, truncated))
 }
 
-fn cmd_list_directory(path: String, sort: Option<String>) -> Result<ListDirResponse, String> {
+fn cmd_list_directory(
+    path: String,
+    sort: Option<String>,
+    delay_ms: u64,
+) -> Result<ListDirResponse, String> {
     let start = Instant::now();
+    if delay_ms > 0 {
+        std::thread::sleep(Duration::from_millis(delay_ms));
+    }
     let dir = if path.trim().is_empty() {
         default_user_dir()
     } else {
@@ -382,6 +535,9 @@ fn cmd_search_directory(
 fn cmd_hash_file(path: String) -> Result<HashResponse, String> {
     let start = Instant::now();
     let p = PathBuf::from(path.trim());
+    if is_cloud_only(&p) {
+        return Err("Archivo solo en la nube (OneDrive CLOUD_ONLY): no se descarga para calcular SHA-256.".into());
+    }
     let bytes = fs::metadata(&p)
         .map_err(|e| format!("No se puede leer el archivo: {e}"))?
         .len();
@@ -404,6 +560,7 @@ fn cmd_probe_files(paths: Vec<String>) -> Result<Vec<FileProbeItem>, String> {
             .unwrap_or_else(|| raw.clone());
         let ext = ext_of(&p);
         let kind = kind_of(&p);
+        let cloud_only = is_cloud_only(&p);
         let meta = match fs::metadata(&p) {
             Ok(m) => m,
             Err(e) => {
@@ -414,6 +571,7 @@ fn cmd_probe_files(paths: Vec<String>) -> Result<Vec<FileProbeItem>, String> {
                     kind,
                     size: 0,
                     human_size: "0 B".to_owned(),
+                    cloud_only,
                     image: None,
                     video: None,
                     pdf: None,
@@ -424,6 +582,23 @@ fn cmd_probe_files(paths: Vec<String>) -> Result<Vec<FileProbeItem>, String> {
             }
         };
         let size = meta.len();
+        if cloud_only {
+            out.push(FileProbeItem {
+                path: p.to_string_lossy().into_owned(),
+                name,
+                ext,
+                kind,
+                size,
+                human_size: human_size(size),
+                cloud_only: true,
+                image: None,
+                video: None,
+                pdf: None,
+                ffprobe: None,
+                error: Some("Solo en la nube (OneDrive CLOUD_ONLY): no se descarga automáticamente.".into()),
+            });
+            continue;
+        }
         let mut image = None;
         let mut video = None;
         let mut pdf = None;
@@ -464,6 +639,7 @@ fn cmd_probe_files(paths: Vec<String>) -> Result<Vec<FileProbeItem>, String> {
             kind,
             size,
             human_size: human_size(size),
+            cloud_only: false,
             image,
             video,
             pdf,
@@ -486,9 +662,32 @@ fn cmd_quick_look(
         .unwrap_or_else(|| path.clone());
     let ext = ext_of(&p);
     let kind = kind_of(&p);
+    let cloud_only = is_cloud_only(&p);
     let meta = fs::metadata(&p).map_err(|e| format!("No se pudo leer «{}»: {e}", p.display()))?;
     let is_dir = meta.is_dir();
     let size = if is_dir { 0 } else { meta.len() };
+
+    if !is_dir && cloud_only {
+        return Ok(QuickLookResponse {
+            path: p.to_string_lossy().into_owned(),
+            name,
+            ext,
+            kind,
+            is_dir: false,
+            cloud_only: true,
+            size,
+            human_size: human_size(size),
+            media_url: None,
+            image: None,
+            video: None,
+            pdf: None,
+            ffprobe: None,
+            text_preview: None,
+            text_truncated: false,
+            elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
+            error: Some("Solo en la nube (OneDrive CLOUD_ONLY): vista previa omitida para no descargar el archivo.".into()),
+        });
+    }
 
     let mut media_url = None;
     let mut image = None;
@@ -520,16 +719,23 @@ fn cmd_quick_look(
                 Ok(info) => pdf = Some(info),
                 Err(e) => error = Some(e.to_string()),
             },
-            Some(Kind::Video) => match probe_video(&p) {
-                Ok(info) => video = Some(info),
-                Err(e) => {
-                    if let Ok(Some(v)) = navaja_media::ffprobe(&p) {
-                        ffprobe = Some(v);
-                    } else {
-                        error = Some(e.to_string());
+            Some(Kind::Video) => {
+                if let Some(srv) = media.as_ref()
+                    && let Ok(url) = srv.register(&p)
+                {
+                    media_url = Some(url);
+                }
+                match probe_video(&p) {
+                    Ok(info) => video = Some(info),
+                    Err(e) => {
+                        if let Ok(Some(v)) = navaja_media::ffprobe(&p) {
+                            ffprobe = Some(v);
+                        } else {
+                            error = Some(e.to_string());
+                        }
                     }
                 }
-            },
+            }
             Some(Kind::Audio) => match navaja_media::ffprobe(&p) {
                 Ok(Some(v)) => ffprobe = Some(v),
                 Ok(None) => {}
@@ -552,6 +758,7 @@ fn cmd_quick_look(
         ext,
         kind,
         is_dir,
+        cloud_only: false,
         size,
         human_size: if is_dir { "—".to_owned() } else { human_size(size) },
         media_url,
@@ -734,7 +941,11 @@ fn cmd_shrink_videos(
     })
 }
 
-fn resolve_pdf_output(default_base: &Path, suffix: &str, explicit: Option<String>) -> Result<PathBuf, String> {
+fn resolve_pdf_output(
+    default_base: &Path,
+    suffix: &str,
+    explicit: Option<String>,
+) -> Result<PathBuf, String> {
     if let Some(raw) = explicit.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         let mut p = PathBuf::from(raw);
         if p.extension().is_none() {
@@ -756,7 +967,13 @@ fn resolve_pdf_output(default_base: &Path, suffix: &str, explicit: Option<String
 fn cmd_pdf_probe(paths: Vec<String>) -> Result<Vec<PdfInfo>, String> {
     paths
         .into_iter()
-        .map(|raw| pdf_info(Path::new(raw.trim())).map_err(|e| e.to_string()))
+        .map(|raw| {
+            let p = Path::new(raw.trim());
+            if is_cloud_only(p) {
+                return Err("PDF solo en la nube (OneDrive CLOUD_ONLY).".into());
+            }
+            pdf_info(p).map_err(|e| e.to_string())
+        })
         .collect()
 }
 
@@ -821,9 +1038,293 @@ fn cmd_system_status() -> SystemStatus {
     }
 }
 
+fn metrics_of(window: &tauri::WebviewWindow, state: &AppState) -> WindowMetrics {
+    let pos = window.outer_position().ok();
+    let size = window.outer_size().ok();
+    WindowMetrics {
+        label: window.label().to_owned(),
+        hwnd: window_hwnd_u64(window),
+        is_fullscreen: window.is_fullscreen().unwrap_or(false),
+        is_visible: window.is_visible().unwrap_or(false),
+        hidden_in_tray: state.hidden_in_tray.load(Ordering::Acquire),
+        tray_mode: state.tray_mode.load(Ordering::Acquire),
+        outer_x: pos.map(|p| p.x).unwrap_or(0),
+        outer_y: pos.map(|p| p.y).unwrap_or(0),
+        outer_w: size.map(|s| s.width).unwrap_or(0),
+        outer_h: size.map(|s| s.height).unwrap_or(0),
+        scale_factor: window.scale_factor().unwrap_or(1.0),
+    }
+}
+
 #[tauri::command]
-async fn list_directory(path: String, sort: Option<String>) -> Result<ListDirResponse, String> {
-    tauri::async_runtime::spawn_blocking(move || cmd_list_directory(path, sort))
+fn fast_boot_info(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppState>,
+) -> Result<FastBootInfo, String> {
+    let is_main = window.label() == "main";
+    if is_main {
+        state.frontend_ready.store(true, Ordering::Release);
+    }
+    let pending_early_drops = if is_main {
+        let mut q = state.pending_early_drops.lock().unwrap();
+        std::mem::take(&mut *q)
+    } else {
+        Vec::new()
+    };
+
+    let initial_open = if is_main {
+        state.initial_open.clone()
+    } else {
+        None
+    };
+
+    let initial_descriptor = if let Some(ref open_path) = initial_open {
+        let p = Path::new(open_path);
+        state
+            .ensure_media()
+            .and_then(|srv| srv.describe(p).ok())
+    } else {
+        None
+    };
+
+    Ok(FastBootInfo {
+        app_version: env!("CARGO_PKG_VERSION"),
+        rust_version: env!("NAVAJA_RUSTC_VERSION"),
+        cpu_threads: std::thread::available_parallelism()
+            .map(usize::from)
+            .unwrap_or(1),
+        os: env::consts::OS,
+        arch: env::consts::ARCH,
+        default_dir: default_user_dir().to_string_lossy().into_owned(),
+        image_targets: IMAGE_TARGETS.to_vec(),
+        video_formats: vec!["mp4", "gif"],
+        video_presets: presets_catalog(),
+        pdf_ready: true,
+        hwnd: window_hwnd_u64(&window),
+        window_label: window.label().to_owned(),
+        tray_mode: state.tray_mode.load(Ordering::Acquire),
+        muted: state.muted,
+        initial_open,
+        initial_descriptor,
+        early_drag_active: state.early_drag_active.load(Ordering::Acquire),
+        pending_early_drops,
+    })
+}
+
+#[tauri::command]
+fn mark_timing_event(label: String) {
+    mark_timing(&label);
+}
+
+#[tauri::command]
+async fn load_places_and_drives() -> Result<PlacesAndDrives, String> {
+    tauri::async_runtime::spawn_blocking(|| PlacesAndDrives {
+        quick_dirs: quick_places(),
+        drives: list_drives(),
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn open_media_descriptor(
+    path: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<MediaDescriptor, String> {
+    let media = state.ensure_media();
+    tauri::async_runtime::spawn_blocking(move || {
+        let srv = media.ok_or_else(|| "Servidor multimedia local no disponible.".to_owned())?;
+        srv.describe(Path::new(path.trim()))
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn probe_video_plan(
+    path: String,
+    size: u64,
+    mtime_ms: i64,
+    state: tauri::State<'_, AppState>,
+) -> Result<PlaybackAnalysis, String> {
+    let media = state.ensure_media();
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = PathBuf::from(path.trim());
+        if is_cloud_only(&p) {
+            return Err("Archivo solo en la nube (OneDrive CLOUD_ONLY): FFprobe omitido.".into());
+        }
+        let srv = media.ok_or_else(|| "Servidor multimedia local no disponible.".to_owned())?;
+        let canon = p.canonicalize().unwrap_or(p.clone());
+        let key = VersionKey {
+            path: canon.to_string_lossy().into_owned(),
+            size,
+            mtime_ms,
+        };
+        if let Some(cached) = srv.cached_plan(&key) {
+            return Ok(cached);
+        }
+        let json = navaja_media::ffprobe(&canon)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "FFprobe no está disponible en PATH.".to_owned())?;
+        let ext = ext_of(&canon);
+        let mut plan = classify_playback_plan(&json, &ext)?;
+        match plan.plan {
+            PlaybackPlanKind::Direct => {}
+            PlaybackPlanKind::RemuxAudio => {
+                plan.transcode_url = Some(
+                    srv.register_transcode(&canon, TranscodeMode::AudioToAac)
+                        .map_err(|e| e.to_string())?,
+                );
+            }
+            PlaybackPlanKind::TranscodeHevc => {
+                plan.transcode_url = Some(
+                    srv.register_transcode(&canon, TranscodeMode::HevcToH264)
+                        .map_err(|e| e.to_string())?,
+                );
+            }
+            PlaybackPlanKind::TranscodeOther => {
+                plan.transcode_url = Some(
+                    srv.register_transcode(&canon, TranscodeMode::GenericToH264)
+                        .map_err(|e| e.to_string())?,
+                );
+            }
+        }
+        srv.cache_plan(key, plan.clone());
+        Ok(plan)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn url_encode_query(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 2);
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "%{b:02X}");
+            }
+        }
+    }
+    out
+}
+
+#[tauri::command]
+async fn open_viewer_window(
+    path: String,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<ViewerWindowInfo, String> {
+    let id = state.next_viewer_id.fetch_add(1, Ordering::Relaxed) + 1;
+    let label = format!("viewer-{id}");
+    let clean = path.trim().to_owned();
+    let title = Path::new(&clean)
+        .file_name()
+        .map(|n| format!("Navaja · {}", n.to_string_lossy()))
+        .unwrap_or_else(|| "Navaja · Visor".to_owned());
+    let url = format!("index.html?viewer=1&path={}", url_encode_query(&clean));
+
+    let mut builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
+        .title(&title)
+        .inner_size(1040.0, 720.0)
+        .min_inner_size(640.0, 420.0)
+        .theme(Some(tauri::Theme::Dark));
+    if let Some(dir) = webview_data_dir() {
+        builder = builder.data_directory(dir);
+    }
+    let win = builder.build().map_err(|e| e.to_string())?;
+    let hwnd = window_hwnd_u64(&win);
+    Ok(ViewerWindowInfo {
+        label,
+        hwnd,
+        path: clean,
+    })
+}
+
+#[tauri::command]
+async fn close_viewer_window(label: String, app: tauri::AppHandle) -> Result<(), String> {
+    if label == "main" {
+        return Err("Usa quit_app o hide_to_tray para la ventana principal.".into());
+    }
+    if let Some(win) = app.get_webview_window(&label) {
+        win.close().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn get_window_metrics(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppState>,
+) -> WindowMetrics {
+    metrics_of(&window, &state)
+}
+
+#[tauri::command]
+fn toggle_fullscreen(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppState>,
+) -> Result<WindowMetrics, String> {
+    let cur = window.is_fullscreen().unwrap_or(false);
+    window.set_fullscreen(!cur).map_err(|e| e.to_string())?;
+    Ok(metrics_of(&window, &state))
+}
+
+#[tauri::command]
+fn set_tray_mode(enabled: bool, state: tauri::State<'_, AppState>) -> bool {
+    state.tray_mode.store(enabled, Ordering::Release);
+    enabled
+}
+
+#[tauri::command]
+fn hide_to_tray(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppState>,
+) -> Result<WindowMetrics, String> {
+    state.hidden_in_tray.store(true, Ordering::Release);
+    window.hide().map_err(|e| e.to_string())?;
+    mark_timing("oculta en bandeja");
+    Ok(metrics_of(&window, &state))
+}
+
+#[tauri::command]
+fn restore_from_tray(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<WindowMetrics, String> {
+    let win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "No existe la ventana principal.".to_owned())?;
+    state.hidden_in_tray.store(false, Ordering::Release);
+    win.show().map_err(|e| e.to_string())?;
+    let _ = win.unminimize();
+    let _ = win.set_focus();
+    mark_timing("vuelta desde bandeja");
+    Ok(metrics_of(&win, &state))
+}
+
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
+#[tauri::command]
+fn list_open_windows(app: tauri::AppHandle) -> Vec<String> {
+    app.webview_windows().keys().cloned().collect()
+}
+
+#[tauri::command]
+async fn list_directory(
+    path: String,
+    sort: Option<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<ListDirResponse, String> {
+    let delay = state.delay_list_ms;
+    tauri::async_runtime::spawn_blocking(move || cmd_list_directory(path, sort, delay))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -858,7 +1359,7 @@ async fn quick_look(
     path: String,
     state: tauri::State<'_, AppState>,
 ) -> Result<QuickLookResponse, String> {
-    let media = state.media.clone();
+    let media = state.ensure_media();
     tauri::async_runtime::spawn_blocking(move || cmd_quick_look(path, media))
         .await
         .map_err(|e| e.to_string())?
@@ -1027,6 +1528,20 @@ async fn system_status() -> Result<SystemStatus, String> {
         .map_err(|e| e.to_string())
 }
 
+fn webview_data_dir() -> Option<PathBuf> {
+    if let Some(wv) = env::var_os("WEBVIEW2_USER_DATA_FOLDER") {
+        let p = PathBuf::from(wv);
+        let _ = fs::create_dir_all(&p);
+        return Some(p);
+    }
+    if let Some(home) = env::var_os("NAVAJA_HOME") {
+        let p = PathBuf::from(home).join("webview");
+        let _ = fs::create_dir_all(&p);
+        return Some(p);
+    }
+    None
+}
+
 fn attach_parent_console_if_needed() {
     #[cfg(windows)]
     {
@@ -1078,7 +1593,7 @@ fn run_smoke() -> Result<Value, String> {
         .save(&png)
         .map_err(|e| e.to_string())?;
 
-    let listed = cmd_list_directory(tmp.path().to_string_lossy().into_owned(), None)?;
+    let listed = cmd_list_directory(tmp.path().to_string_lossy().into_owned(), None, 0)?;
     if listed.total < 2 {
         return Err("list_directory devolvió menos entradas de las esperadas.".into());
     }
@@ -1151,7 +1666,7 @@ fn run_smoke() -> Result<Value, String> {
         ));
     }
 
-    // 4. Verificar drives + quick_places + planificador de vídeo
+    // 4. Verificar drives + quick_places + planificador de vídeo + OneDrive guard
     let drives = list_drives();
     if drives.is_empty() {
         return Err("list_drives devolvió una lista vacía.".into());
@@ -1159,6 +1674,9 @@ fn run_smoke() -> Result<Value, String> {
     let places = quick_places();
     if places.is_empty() {
         return Err("quick_places devolvió una lista vacía.".into());
+    }
+    if is_cloud_only(Path::new(&out_jpg)) {
+        return Err("Un archivo local temporal no puede ser CLOUD_ONLY.".into());
     }
 
     let sample_video = VideoInfo {
@@ -1188,11 +1706,33 @@ fn run_smoke() -> Result<Value, String> {
         return Err("plan_limit no aplicó el plan esperado para Discord 20 MB.".into());
     }
 
-    // 5. Verificar Quick Look con servidor local navaja-media
+    // 5. Verificar descriptor versionado (ruta, tamaño, mtime) y clasificación HEVC/Direct
     let media_srv = MediaServer::start().ok().map(Arc::new);
+    let desc = media_srv
+        .as_ref()
+        .ok_or_else(|| "MediaServer no arrancó.".to_owned())?
+        .describe(Path::new(&out_jpg))
+        .map_err(|e| e.to_string())?;
+    if desc.media_url.is_none() || desc.cloud_only || desc.version.is_empty() {
+        return Err("MediaDescriptor versionado incompleto.".into());
+    }
     let ql = cmd_quick_look(out_jpg, media_srv)?;
     if ql.media_url.is_none() {
         return Err("quick_look no registró URL local para la imagen.".into());
+    }
+
+    let hevc_plan = classify_playback_plan(
+        &json!({
+            "format": {"duration": "2.0"},
+            "streams": [
+                {"codec_type": "video", "codec_name": "hevc", "width": 1280, "height": 720},
+                {"codec_type": "audio", "codec_name": "aac"}
+            ]
+        }),
+        "mov",
+    )?;
+    if hevc_plan.plan != PlaybackPlanKind::TranscodeHevc {
+        return Err("HEVC debe separarse explícitamente como TranscodeHevc.".into());
     }
 
     let status = cmd_system_status();
@@ -1209,6 +1749,8 @@ fn run_smoke() -> Result<Value, String> {
             "pdf_merge_extract": { "merged_pages": merge_res.pages, "extracted_pages": extract_res.pages },
             "drives_and_places": { "drives": drives.len(), "quick_places": places.len() },
             "quick_look": { "media_url_ok": ql.media_url.is_some(), "elapsed_ms": ql.elapsed_ms },
+            "versioned_descriptor": { "version": desc.version, "cloud_only": desc.cloud_only },
+            "hevc_plan": { "plan": hevc_plan.plan, "is_hevc": hevc_plan.is_hevc },
             "video_plan_discord": { "video_kbps": plan.video_kbps, "audio_kbps": plan.audio_kbps, "target_fps": plan.target_fps }
         },
         "system": {
@@ -1226,6 +1768,8 @@ fn run_smoke() -> Result<Value, String> {
 }
 
 fn main() -> ExitCode {
+    mark_timing("proceso");
+
     if env::args().any(|a| a == "--smoke") {
         attach_parent_console_if_needed();
         return match run_smoke() {
@@ -1243,10 +1787,124 @@ fn main() -> ExitCode {
         };
     }
 
-    let media = MediaServer::start().ok().map(Arc::new);
+    let initial_open = parse_initial_open_arg();
+    let tray_mode = Arc::new(AtomicBool::new(
+        env::var("NAVAJA_TRAY").ok().as_deref() == Some("1"),
+    ));
+    let hidden_in_tray = Arc::new(AtomicBool::new(false));
+    let frontend_ready = Arc::new(AtomicBool::new(false));
+    let early_drag_active = Arc::new(AtomicBool::new(false));
+    let pending_early_drops = Arc::new(Mutex::new(Vec::<String>::new()));
+    let media_cell = Arc::new(OnceLock::<Option<Arc<MediaServer>>>::new());
+    let delay_list_ms = parse_env_u64("NAVAJA_DELAY_LIST_MS");
+    let muted = env::var("NAVAJA_MUTED").ok().as_deref() == Some("1");
+
+    // Pre-cargar un único MediaServer en paralelo con la creación del WebView2 (nunca bloquea el arranque).
+    let media_bg = media_cell.clone();
+    std::thread::spawn(move || {
+        let _ = media_bg.get_or_init(|| MediaServer::start().ok().map(Arc::new));
+    });
+
+    let open_for_setup = initial_open.clone();
+    let state = AppState {
+        media: media_cell,
+        initial_open,
+        tray_mode: tray_mode.clone(),
+        hidden_in_tray: hidden_in_tray.clone(),
+        frontend_ready: frontend_ready.clone(),
+        early_drag_active: early_drag_active.clone(),
+        pending_early_drops: pending_early_drops.clone(),
+        delay_list_ms,
+        muted,
+        next_viewer_id: Arc::new(AtomicUsize::new(0)),
+    };
+
     let result = tauri::Builder::default()
-        .manage(AppState { media })
+        .manage(state)
+        .setup(move |app| {
+            let url = if open_for_setup.is_some() {
+                "index.html?viewer=1"
+            } else {
+                "index.html"
+            };
+            let title = open_for_setup
+                .as_deref()
+                .and_then(|p| Path::new(p).file_name())
+                .map(|n| format!("Navaja · {}", n.to_string_lossy()))
+                .unwrap_or_else(|| "Navaja".to_owned());
+            let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App(url.into()))
+                .title(&title)
+                .inner_size(1280.0, 800.0)
+                .min_inner_size(960.0, 600.0)
+                .theme(Some(tauri::Theme::Dark));
+            if let Some(dir) = webview_data_dir() {
+                builder = builder.data_directory(dir);
+            }
+            let _win = builder.build()?;
+            mark_timing("ventana creada");
+            Ok(())
+        })
+        .on_window_event(move |window, event| match event {
+            WindowEvent::DragDrop(DragDropEvent::Enter { .. }) => {
+                if window.label() == "main" && !frontend_ready.load(Ordering::Acquire) {
+                    early_drag_active.store(true, Ordering::Release);
+                }
+            }
+            WindowEvent::DragDrop(DragDropEvent::Leave) => {
+                if window.label() == "main" {
+                    early_drag_active.store(false, Ordering::Release);
+                }
+            }
+            WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
+                if window.label() == "main" {
+                    early_drag_active.store(false, Ordering::Release);
+                    let strs: Vec<String> = paths
+                        .iter()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .collect();
+                    if !frontend_ready.load(Ordering::Acquire) {
+                        let mut q = pending_early_drops.lock().unwrap();
+                        for s in strs {
+                            if !q.iter().any(|e| e.eq_ignore_ascii_case(&s)) {
+                                q.push(s);
+                            }
+                        }
+                    } else {
+                        let _ = window.emit("navaja-native-drop", strs);
+                    }
+                }
+            }
+            WindowEvent::CloseRequested { api, .. } => {
+                if window.label() == "main" {
+                    if tray_mode.load(Ordering::Acquire) {
+                        api.prevent_close();
+                        hidden_in_tray.store(true, Ordering::Release);
+                        let _ = window.hide();
+                        mark_timing("oculta en bandeja");
+                    } else {
+                        // Cierre limpio inmediato: no reabrir ni dejar procesos WebView2 colgados.
+                        mark_timing("cierre solicitado");
+                        window.app_handle().exit(0);
+                    }
+                }
+            }
+            _ => {}
+        })
         .invoke_handler(tauri::generate_handler![
+            fast_boot_info,
+            mark_timing_event,
+            load_places_and_drives,
+            open_media_descriptor,
+            probe_video_plan,
+            open_viewer_window,
+            close_viewer_window,
+            get_window_metrics,
+            toggle_fullscreen,
+            set_tray_mode,
+            hide_to_tray,
+            restore_from_tray,
+            quit_app,
+            list_open_windows,
             list_directory,
             search_directory,
             hash_file,
@@ -1290,6 +1948,7 @@ mod tests {
         assert_eq!(report["checks"]["convert_images"]["out_dims"], "32x24");
         assert_eq!(report["checks"]["pdf_merge_extract"]["merged_pages"], 5);
         assert_eq!(report["checks"]["pdf_merge_extract"]["extracted_pages"], 3);
+        assert_eq!(report["checks"]["hevc_plan"]["is_hevc"], true);
         assert!(report["checks"]["drives_and_places"]["drives"].as_u64().unwrap() >= 1);
         assert!(report["checks"]["drives_and_places"]["quick_places"].as_u64().unwrap() >= 1);
     }

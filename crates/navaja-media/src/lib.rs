@@ -1,16 +1,20 @@
-use navaja_core::ext_of;
+use navaja_core::{Kind, ext_of, kind_of};
+use navaja_fs::is_cloud_only;
+use serde::Serialize;
+use serde_json::Value;
 use std::{
-    collections::HashMap,
-    fs::File,
+    collections::{HashMap, VecDeque},
+    fs::{self, File},
     io::{self, Read, Seek, SeekFrom},
     net::SocketAddr,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     sync::{
         Arc, RwLock,
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
+    time::UNIX_EPOCH,
 };
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
@@ -44,16 +48,228 @@ pub fn mime_type(path: &Path) -> &'static str {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaybackPlanKind {
+    Direct,
+    RemuxAudio,
+    TranscodeHevc,
+    TranscodeOther,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PlaybackAnalysis {
+    pub plan: PlaybackPlanKind,
+    pub video_codec: String,
+    pub audio_codecs: Vec<String>,
+    pub has_audio: bool,
+    pub width: u32,
+    pub height: u32,
+    pub duration_secs: f64,
+    pub rotation: i32,
+    pub is_hevc: bool,
+    pub needs_transcode: bool,
+    pub transcode_url: Option<String>,
+}
+
+/// Descriptor versionado por `(ruta, tamaño, mtime)` para entregar URL y metadatos
+/// en la primera entrega al visor abierto y evitar lecturas redundantes o desactualizadas.
+#[derive(Debug, Clone, Serialize)]
+pub struct MediaDescriptor {
+    pub path: String,
+    pub name: String,
+    pub ext: String,
+    pub kind: Option<Kind>,
+    pub size: u64,
+    pub mtime_ms: i64,
+    pub version: String,
+    pub cloud_only: bool,
+    pub media_url: Option<String>,
+    pub preload_native_hint: bool,
+    pub cached_plan: Option<PlaybackAnalysis>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct VersionKey {
+    pub path: String,
+    pub size: u64,
+    pub mtime_ms: i64,
+}
+
+impl VersionKey {
+    pub fn token_string(&self) -> String {
+        format!("{}|{}|{}", self.path, self.size, self.mtime_ms)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TranscodeMode {
+    HevcToH264,
+    AudioToAac,
+    GenericToH264,
+}
+
+#[derive(Debug, Clone)]
+enum ResourceEntry {
+    File(PathBuf),
+    Transcode { path: PathBuf, mode: TranscodeMode },
+}
+
+const PLAN_CACHE_CAP: usize = 64;
+const URL_CACHE_CAP: usize = 128;
+
+#[derive(Default)]
+struct ServerRegistry {
+    resources: HashMap<String, ResourceEntry>,
+    url_by_version: HashMap<VersionKey, String>,
+    url_order: VecDeque<VersionKey>,
+    plan_by_version: HashMap<VersionKey, PlaybackAnalysis>,
+    plan_order: VecDeque<VersionKey>,
+}
+
 fn random_id() -> io::Result<String> {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).map_err(|e| io::Error::other(e.to_string()))?;
     Ok(format!("{:032x}", u128::from_le_bytes(bytes)))
 }
 
-type Registry = RwLock<HashMap<String, PathBuf>>;
+fn file_version(path: &Path) -> io::Result<(u64, i64)> {
+    let meta = fs::metadata(path)?;
+    if !meta.is_file() {
+        return Err(io::Error::other("Se necesita un archivo."));
+    }
+    let size = meta.len();
+    let mtime_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    Ok((size, mtime_ms))
+}
+
+fn stream_rotation(video: &Value) -> i32 {
+    if let Some(side_data) = video.get("side_data_list").and_then(Value::as_array) {
+        for sd in side_data {
+            if let Some(rot) = sd.get("rotation").and_then(|v| {
+                v.as_f64()
+                    .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
+            }) {
+                return ((-rot).round() as i32).rem_euclid(360);
+            }
+        }
+    }
+    if let Some(rot) = video
+        .get("tags")
+        .and_then(|t| t.get("rotate"))
+        .and_then(|v| v.as_str().and_then(|s| s.parse::<i32>().ok()))
+    {
+        return rot.rem_euclid(360);
+    }
+    0
+}
+
+fn is_direct_container(ext: &str) -> bool {
+    matches!(ext, "mp4" | "mov" | "m4v" | "mkv" | "webm")
+}
+
+fn is_direct_video_codec(codec: &str) -> bool {
+    matches!(codec, "h264" | "avc1" | "vp8" | "vp9" | "av1")
+}
+
+fn is_direct_audio_codec(codec: &str) -> bool {
+    matches!(
+        codec,
+        "aac" | "mp3" | "opus" | "vorbis" | "flac"
+    ) || codec.starts_with("pcm_")
+}
+
+/// Clasifica un vídeo analizado con FFprobe separando explícitamente HEVC con transcodificación,
+/// remux solo-audio (p. ej. H.264 + ALAC) y reproducción directa nativa en WebView2.
+pub fn classify_playback_plan(json: &Value, ext: &str) -> Result<PlaybackAnalysis, String> {
+    let streams = json
+        .get("streams")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "FFprobe no devolvió pistas.".to_owned())?;
+
+    let video = streams
+        .iter()
+        .find(|s| {
+            s.get("codec_type").and_then(Value::as_str) == Some("video")
+                && s.get("disposition")
+                    .and_then(|d| d.get("attached_pic"))
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0)
+                    == 0
+        })
+        .ok_or_else(|| "El archivo no tiene pista de vídeo.".to_owned())?;
+
+    let video_codec = video
+        .get("codec_name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let raw_w = video.get("width").and_then(Value::as_u64).unwrap_or(0) as u32;
+    let raw_h = video.get("height").and_then(Value::as_u64).unwrap_or(0) as u32;
+    let rotation = stream_rotation(video);
+    let (width, height) = if matches!(rotation, 90 | 270) {
+        (raw_h, raw_w)
+    } else {
+        (raw_w, raw_h)
+    };
+    let duration_secs = json
+        .get("format")
+        .and_then(|f| f.get("duration"))
+        .and_then(|v| {
+            v.as_f64()
+                .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
+        })
+        .unwrap_or(0.0);
+
+    let mut audio_codecs = Vec::new();
+    for s in streams {
+        if s.get("codec_type").and_then(Value::as_str) == Some("audio") {
+            let codec = s
+                .get("codec_name")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown")
+                .to_ascii_lowercase();
+            audio_codecs.push(codec);
+        }
+    }
+    let has_audio = !audio_codecs.is_empty();
+    let audio_ok = audio_codecs.iter().all(|c| is_direct_audio_codec(c));
+    let is_hevc = matches!(video_codec.as_str(), "hevc" | "h265" | "hev1" | "hvc1");
+    let ext_low = ext.trim_start_matches('.').to_ascii_lowercase();
+
+    let plan = if is_hevc {
+        PlaybackPlanKind::TranscodeHevc
+    } else if is_direct_container(&ext_low) && is_direct_video_codec(&video_codec) && audio_ok {
+        PlaybackPlanKind::Direct
+    } else if is_direct_video_codec(&video_codec) && !audio_ok {
+        PlaybackPlanKind::RemuxAudio
+    } else {
+        PlaybackPlanKind::TranscodeOther
+    };
+
+    Ok(PlaybackAnalysis {
+        plan,
+        video_codec,
+        audio_codecs,
+        has_audio,
+        width,
+        height,
+        duration_secs,
+        rotation,
+        is_hevc,
+        needs_transcode: plan != PlaybackPlanKind::Direct,
+        transcode_url: None,
+    })
+}
+
 pub struct MediaServer {
     server: Arc<Server>,
-    paths: Arc<Registry>,
+    reg: Arc<RwLock<ServerRegistry>>,
     token: String,
     addr: SocketAddr,
     stopped: Arc<AtomicBool>,
@@ -65,41 +281,160 @@ impl MediaServer {
         let server = Arc::new(Server::http(("127.0.0.1", 0)).map_err(io::Error::other)?);
         let addr = server.server_addr().to_ip().unwrap();
         let token = random_id()?;
-        let paths = Arc::new(Registry::default());
+        let reg = Arc::new(RwLock::new(ServerRegistry::default()));
         let stopped = Arc::new(AtomicBool::new(false));
         let workers = (0..4)
             .map(|_| {
                 let server = server.clone();
-                let paths = paths.clone();
+                let reg = reg.clone();
                 let stopped = stopped.clone();
                 thread::spawn(move || {
                     while !stopped.load(Ordering::Acquire) {
                         let Ok(req) = server.recv() else { break };
-                        let _ = serve(req, &paths);
+                        let _ = serve(req, &reg);
                     }
                 })
             })
             .collect();
         Ok(Self {
             server,
-            paths,
+            reg,
             token,
             addr,
             stopped,
             workers,
         })
     }
+
     /// Devuelve la URL de sesión. Ninguna parte de la petición se interpreta como ruta.
     pub fn register(&self, path: &Path) -> io::Result<String> {
-        let path = path.canonicalize()?;
-        if !path.is_file() {
-            return Err(io::Error::other("Se necesita un archivo."));
+        if is_cloud_only(path) {
+            return Err(io::Error::other(
+                "Archivo solo en la nube (OneDrive CLOUD_ONLY): no se descarga para vista previa.",
+            ));
+        }
+        let canon = path.canonicalize()?;
+        let (size, mtime_ms) = file_version(&canon)?;
+        let key = VersionKey {
+            path: canon.to_string_lossy().into_owned(),
+            size,
+            mtime_ms,
+        };
+        if let Some(existing) = self.reg.read().unwrap().url_by_version.get(&key).cloned() {
+            return Ok(existing);
         }
         let resource = format!("/{}/{}", self.token, random_id()?);
-        self.paths.write().unwrap().insert(resource.clone(), path);
-        Ok(format!("http://{}{resource}", self.addr))
+        let url = format!("http://{}{resource}", self.addr);
+        let mut reg = self.reg.write().unwrap();
+        reg.resources
+            .insert(resource, ResourceEntry::File(canon));
+        if reg.url_order.len() >= URL_CACHE_CAP
+            && let Some(old_key) = reg.url_order.pop_front()
+        {
+            reg.url_by_version.remove(&old_key);
+        }
+        reg.url_by_version.insert(key.clone(), url.clone());
+        reg.url_order.push_back(key);
+        Ok(url)
+    }
+
+    /// Construye el descriptor completo versionado por `(ruta, tamaño, mtime)` en una sola entrega,
+    /// sin bloquear en FFprobe y protegiendo archivos OneDrive `CLOUD_ONLY`.
+    pub fn describe(&self, path: &Path) -> io::Result<MediaDescriptor> {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        let ext = ext_of(path);
+        let kind = kind_of(path);
+        if is_cloud_only(path) {
+            let meta = fs::metadata(path).ok();
+            let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+            let mtime_ms = meta
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            let path_s = path.to_string_lossy().into_owned();
+            let key = VersionKey {
+                path: path_s.clone(),
+                size,
+                mtime_ms,
+            };
+            return Ok(MediaDescriptor {
+                path: path_s,
+                name,
+                ext,
+                kind,
+                size,
+                mtime_ms,
+                version: key.token_string(),
+                cloud_only: true,
+                media_url: None,
+                preload_native_hint: false,
+                cached_plan: None,
+            });
+        }
+        let canon = path.canonicalize()?;
+        let (size, mtime_ms) = file_version(&canon)?;
+        let path_s = canon.to_string_lossy().into_owned();
+        let key = VersionKey {
+            path: path_s.clone(),
+            size,
+            mtime_ms,
+        };
+        let url = self.register(&canon)?;
+        let cached_plan = self.reg.read().unwrap().plan_by_version.get(&key).cloned();
+        let preload_native_hint = kind == Some(Kind::Video) && is_direct_container(&ext);
+        Ok(MediaDescriptor {
+            path: path_s,
+            name,
+            ext,
+            kind,
+            size,
+            mtime_ms,
+            version: key.token_string(),
+            cloud_only: false,
+            media_url: Some(url),
+            preload_native_hint,
+            cached_plan,
+        })
+    }
+
+    /// Registra una ruta de transcodificación al vuelo `/tx/<token>/<id>` para HEVC o audio incompatible.
+    pub fn register_transcode(&self, path: &Path, mode: TranscodeMode) -> io::Result<String> {
+        if is_cloud_only(path) {
+            return Err(io::Error::other(
+                "Archivo solo en la nube (OneDrive CLOUD_ONLY).",
+            ));
+        }
+        let canon = path.canonicalize()?;
+        let resource = format!("/tx/{}/{}", self.token, random_id()?);
+        let url = format!("http://{}{resource}", self.addr);
+        self.reg
+            .write()
+            .unwrap()
+            .resources
+            .insert(resource, ResourceEntry::Transcode { path: canon, mode });
+        Ok(url)
+    }
+
+    pub fn cached_plan(&self, key: &VersionKey) -> Option<PlaybackAnalysis> {
+        self.reg.read().unwrap().plan_by_version.get(key).cloned()
+    }
+
+    pub fn cache_plan(&self, key: VersionKey, plan: PlaybackAnalysis) {
+        let mut reg = self.reg.write().unwrap();
+        if reg.plan_order.len() >= PLAN_CACHE_CAP
+            && let Some(old) = reg.plan_order.pop_front()
+        {
+            reg.plan_by_version.remove(&old);
+        }
+        reg.plan_by_version.insert(key.clone(), plan);
+        reg.plan_order.push_back(key);
     }
 }
+
 impl Drop for MediaServer {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::Release);
@@ -139,57 +474,143 @@ fn range(header: &str, len: u64) -> Option<(u64, u64)> {
 fn header(name: &str, value: &str) -> Header {
     Header::from_bytes(name, value).unwrap()
 }
-fn serve(req: Request, paths: &Registry) -> io::Result<()> {
+
+fn spawn_transcode_stream(path: &Path, mode: TranscodeMode) -> io::Result<std::process::Child> {
+    let mut cmd = Command::new("ffmpeg");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd.args(["-hide_banner", "-v", "error", "-nostdin", "-i"])
+        .arg(path);
+    match mode {
+        TranscodeMode::AudioToAac => {
+            cmd.args([
+                "-c:v",
+                "copy",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-movflags",
+                "frag_keyframe+empty_moov+default_base_moof",
+                "-f",
+                "mp4",
+                "pipe:1",
+            ]);
+        }
+        TranscodeMode::HevcToH264 | TranscodeMode::GenericToH264 => {
+            cmd.args([
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-tune",
+                "zerolatency",
+                "-pix_fmt",
+                "yuv420p",
+                "-g",
+                "30",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "160k",
+                "-movflags",
+                "frag_keyframe+empty_moov+default_base_moof",
+                "-f",
+                "mp4",
+                "pipe:1",
+            ]);
+        }
+    }
+    cmd.stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
+}
+
+fn serve(req: Request, reg: &RwLock<ServerRegistry>) -> io::Result<()> {
     if !matches!(req.method(), Method::Get | Method::Head) {
         return req.respond(Response::empty(405));
     }
-    let path = paths.read().unwrap().get(req.url()).cloned();
-    let Some(path) = path else {
+    let clean_url = req.url().split('?').next().unwrap_or(req.url());
+    let entry = reg.read().unwrap().resources.get(clean_url).cloned();
+    let Some(entry) = entry else {
         return req.respond(Response::empty(404));
     };
-    let Ok(mut file) = File::open(&path) else {
-        return req.respond(Response::empty(404));
-    };
-    let len = file.metadata()?.len();
-    let mut headers = vec![
-        header("Accept-Ranges", "bytes"),
-        header("Cache-Control", "no-store"),
-        header("Content-Type", mime_type(&path)),
-    ];
-    let (status, count) = if let Some(h) = req.headers().iter().find(|h| h.field.equiv("Range")) {
-        let Some((start, end)) = range(h.value.as_str(), len) else {
-            return req.respond(
-                Response::empty(416)
-                    .with_header(header("Content-Range", &format!("bytes */{len}"))),
-            );
-        };
-        file.seek(SeekFrom::Start(start))?;
-        headers.push(header(
-            "Content-Range",
-            &format!("bytes {start}-{end}/{len}"),
-        ));
-        (206, end - start + 1)
-    } else {
-        (200, len)
-    };
-    req.respond(
-        Response::new(
-            StatusCode(status),
-            headers,
-            file.take(count),
-            usize::try_from(count).ok(),
-            None,
-        )
-        .with_chunked_threshold(usize::MAX),
-    )
+
+    match entry {
+        ResourceEntry::Transcode { path, mode } => {
+            let Ok(mut child) = spawn_transcode_stream(&path, mode) else {
+                return req.respond(Response::empty(500));
+            };
+            let Some(stdout) = child.stdout.take() else {
+                let _ = child.kill();
+                return req.respond(Response::empty(500));
+            };
+            let headers = vec![
+                header("Cache-Control", "no-store"),
+                header("Content-Type", "video/mp4"),
+                header("Access-Control-Allow-Origin", "*"),
+                header("Timing-Allow-Origin", "*"),
+            ];
+            let res = req.respond(Response::new(StatusCode(200), headers, stdout, None, None));
+            let _ = child.kill();
+            let _ = child.wait();
+            res
+        }
+        ResourceEntry::File(path) => {
+            let Ok(mut file) = File::open(&path) else {
+                return req.respond(Response::empty(404));
+            };
+            let len = file.metadata()?.len();
+            let mut headers = vec![
+                header("Accept-Ranges", "bytes"),
+                header("Cache-Control", "private, max-age=3600, immutable"),
+                header("Content-Type", mime_type(&path)),
+                header("Access-Control-Allow-Origin", "*"),
+                header("Timing-Allow-Origin", "*"),
+            ];
+            let (status, count) =
+                if let Some(h) = req.headers().iter().find(|h| h.field.equiv("Range")) {
+                    let Some((start, end)) = range(h.value.as_str(), len) else {
+                        return req.respond(
+                            Response::empty(416)
+                                .with_header(header("Content-Range", &format!("bytes */{len}"))),
+                        );
+                    };
+                    file.seek(SeekFrom::Start(start))?;
+                    headers.push(header(
+                        "Content-Range",
+                        &format!("bytes {start}-{end}/{len}"),
+                    ));
+                    (206, end - start + 1)
+                } else {
+                    (200, len)
+                };
+            req.respond(
+                Response::new(
+                    StatusCode(status),
+                    headers,
+                    file.take(count),
+                    usize::try_from(count).ok(),
+                    None,
+                )
+                .with_chunked_threshold(usize::MAX),
+            )
+        }
+    }
 }
 
-pub fn ffprobe(path: &Path) -> io::Result<Option<serde_json::Value>> {
+pub fn ffprobe(path: &Path) -> io::Result<Option<Value>> {
+    if is_cloud_only(path) {
+        return Err(io::Error::other(
+            "Archivo solo en la nube (OneDrive CLOUD_ONLY): FFprobe omitido.",
+        ));
+    }
     let mut cmd = Command::new("ffprobe");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
+        cmd.creation_flags(0x0800_0000);
     }
     let output = match cmd
         .args([
@@ -214,13 +635,16 @@ pub fn ffprobe(path: &Path) -> io::Result<Option<serde_json::Value>> {
     }
     Ok(Some(serde_json::from_slice(&output.stdout)?))
 }
-pub fn ffprobe_async(path: PathBuf) -> JoinHandle<io::Result<Option<serde_json::Value>>> {
+
+pub fn ffprobe_async(path: PathBuf) -> JoinHandle<io::Result<Option<Value>>> {
     thread::spawn(move || ffprobe(&path))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
     #[test]
     fn ranges() {
         assert_eq!(range("bytes=-5", 8), Some((3, 7)));
@@ -237,9 +661,66 @@ mod tests {
         }
         assert_eq!(range("bytes=0-", 0), None);
     }
+
     #[test]
     fn mime() {
         assert_eq!(mime_type(Path::new("a.MOV")), "video/mp4");
         assert_eq!(mime_type(Path::new("b.opus")), "audio/ogg");
+    }
+
+    #[test]
+    fn versioned_descriptor_reuses_and_invalidates_on_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("foto.jpg");
+        fs::write(&f, b"12345678").unwrap();
+        let srv = MediaServer::start().unwrap();
+        let d1 = srv.describe(&f).unwrap();
+        let d2 = srv.describe(&f).unwrap();
+        assert_eq!(d1.version, d2.version);
+        assert_eq!(d1.media_url, d2.media_url);
+
+        // Sobrescribir con otro tamaño invalida la versión y entrega URL nueva.
+        fs::write(&f, b"1234567890abcdef").unwrap();
+        let d3 = srv.describe(&f).unwrap();
+        assert_ne!(d1.version, d3.version);
+        assert_ne!(d1.media_url, d3.media_url);
+    }
+
+    #[test]
+    fn playback_plan_separates_direct_remux_and_hevc() {
+        let h264_aac = json!({
+            "format": {"duration": "3.0"},
+            "streams": [
+                {"codec_type": "video", "codec_name": "h264", "width": 1280, "height": 720},
+                {"codec_type": "audio", "codec_name": "aac"}
+            ]
+        });
+        let p1 = classify_playback_plan(&h264_aac, "mp4").unwrap();
+        assert_eq!(p1.plan, PlaybackPlanKind::Direct);
+        assert!(!p1.is_hevc);
+
+        let h264_alac = json!({
+            "format": {"duration": "3.0"},
+            "streams": [
+                {"codec_type": "video", "codec_name": "h264", "width": 1280, "height": 720},
+                {"codec_type": "audio", "codec_name": "alac"}
+            ]
+        });
+        let p2 = classify_playback_plan(&h264_alac, "mov").unwrap();
+        assert_eq!(p2.plan, PlaybackPlanKind::RemuxAudio);
+
+        let hevc = json!({
+            "format": {"duration": "3.0"},
+            "streams": [
+                {"codec_type": "video", "codec_name": "hevc", "width": 1920, "height": 1080,
+                 "tags": {"rotate": "90"}},
+                {"codec_type": "audio", "codec_name": "aac"}
+            ]
+        });
+        let p3 = classify_playback_plan(&hevc, "mov").unwrap();
+        assert_eq!(p3.plan, PlaybackPlanKind::TranscodeHevc);
+        assert!(p3.is_hevc);
+        assert!(p3.needs_transcode);
+        assert_eq!((p3.width, p3.height), (1080, 1920));
     }
 }

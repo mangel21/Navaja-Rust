@@ -1,7 +1,7 @@
 {
   "identifier": "default",
-  "description": "Permisos predeterminados para la ventana principal de Navaja",
-  "windows": ["main"],
+  "description": "Permisos predeterminados para la ventana principal y visores secundarios de Navaja",
+  "windows": ["main", "viewer-*"],
   "permissions": [
     "core:default"
   ]

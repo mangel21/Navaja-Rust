@@ -1,25 +1,14 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Navaja",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "identifier": "es.navaja.desktop",
   "build": {
     "frontendDist": "ui"
   },
   "app": {
     "withGlobalTauri": true,
-    "windows": [
-      {
-        "label": "main",
-        "title": "Navaja",
-        "width": 1280,
-        "height": 800,
-        "minWidth": 960,
-        "minHeight": 600,
-        "backgroundColor": "#0b0b0c",
-        "theme": "Dark"
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": "default-src 'self'; img-src 'self' data: blob: http://127.0.0.1:*; media-src 'self' http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; font-src 'self'"
     }

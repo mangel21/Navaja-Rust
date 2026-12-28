@@ -37,10 +37,32 @@
     quickLookOpen: true,
     quickLookReqId: 0,
     system: null,
+    boot: null,
+    capabilitiesLoaded: false,
+    placesLoaded: false,
+    trayMode: false,
+    muted: false,
+    viewerOnly: new URLSearchParams(location.search).get("viewer") === "1",
+
+    // Visor de foto/vídeo (descriptor versionado + ffprobe solapado)
+    viewerReqId: 0,
+    viewerDesc: null,
+    viewerPlan: null,
+    viewerFrameVerified: false,
+    viewerAudioBytes: null,
+    viewerError: null,
+    viewerFirstMarkSent: false,
+
+    // Arrastre temprano (deduplicado antes/después del montaje)
+    uiMounted: false,
+    earlyDragActive: false,
+    earlyDropQueue: [],
 
     // Archivos (tabs + virtualized list)
     tabs: [makeTab("")],
     activeTabId: 1,
+    searchDebounce: null,
+    dirLoading: false,
 
     // Convertir
     mode: "image",
@@ -139,21 +161,71 @@
     localStorage.setItem("navaja_rail_collapsed", state.collapsed ? "1" : "0");
   }
 
+  function markTiming(label) {
+    if (invoke) {
+      invoke("mark_timing_event", { label }).catch(() => {});
+    }
+  }
+
+  function updateTopbar() {
+    const badge = $("topbar-badge");
+    const toolsBtn = $("topbar-tools-btn");
+    const newViewerBtn = $("topbar-new-viewer-btn");
+    const trayBtn = $("topbar-tray-btn");
+    trayBtn.setAttribute("aria-pressed", state.trayMode ? "true" : "false");
+    if (state.view === "viewer" && state.viewerDesc) {
+      $("topbar-title").textContent = state.viewerDesc.name;
+      toolsBtn.hidden = !state.viewerOnly;
+      newViewerBtn.hidden = false;
+      if (state.viewerDesc.cloud_only) {
+        badge.textContent = "CLOUD_ONLY";
+        badge.hidden = false;
+      } else if (state.viewerPlan) {
+        const label =
+          state.viewerPlan.plan === "transcode_hevc" ? "HEVC → H.264" :
+          state.viewerPlan.plan === "remux_audio" ? "Audio → AAC" :
+          state.viewerPlan.plan === "direct" ? `Directo · ${state.viewerPlan.video_codec.toUpperCase()}` :
+          "Transcodificado";
+        badge.textContent = label;
+        badge.hidden = false;
+      } else {
+        badge.textContent = (state.viewerDesc.ext || "VISOR").toUpperCase();
+        badge.hidden = false;
+      }
+    } else {
+      $("topbar-title").textContent =
+        state.view === "files" ? "Archivos" :
+        state.view === "convert" ? "Convertir" :
+        state.view === "pdf" ? "PDF" : "Sistema";
+      badge.hidden = true;
+      toolsBtn.hidden = true;
+      newViewerBtn.hidden = true;
+    }
+  }
+
   function setView(view) {
     state.view = view;
+    if (view !== "viewer" && state.viewerOnly) {
+      state.viewerOnly = false;
+      $("shell").classList.remove("viewer-only");
+    }
     document.querySelectorAll(".nav-item").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.view === view);
     });
     document.querySelectorAll(".view").forEach((sec) => {
       sec.classList.toggle("active", sec.id === `view-${view}`);
     });
+    updateTopbar();
     if (view === "files") {
       const tab = activeTab();
-      if (!tab.path && tab.entries.length === 0) {
-        loadTabDirectory(tab, "");
+      if (!tab.path && tab.entries.length === 0 && !state.dirLoading) {
+        loadTabDirectory(tab, state.boot?.default_dir || "");
       } else {
         renderVirtualRows();
       }
+      if (!state.placesLoaded) loadPlacesAndDrivesDeferred();
+    } else if (view === "system") {
+      if (!state.capabilitiesLoaded) loadSystemStatus();
     }
   }
 
@@ -268,8 +340,12 @@
   async function loadTabDirectory(tab, path, opts = {}) {
     if (!invoke) return;
     const pushHistory = opts.pushHistory !== false;
+    state.dirLoading = true;
     try {
       const res = await invoke("list_directory", { path, sort: tab.sort });
+      const keepSearch = tab.searchMode || document.activeElement === $("fx-filter-input");
+      const pendingQuery = tab.searchMode ? ($("fx-filter-input").value || tab.searchQuery) : tab.filterQuery;
+
       if (pushHistory && tab.path && tab.path !== res.path) {
         tab.history = tab.history.slice(0, tab.histIndex + 1);
         tab.history.push(res.path);
@@ -281,39 +357,55 @@
       tab.path = res.path;
       tab.parent = res.parent;
       tab.entries = res.entries;
-      tab.searchMode = false;
-      tab.searchQuery = "";
-      tab.filterQuery = "";
       tab.elapsedMs = res.elapsed_ms;
       tab.selected.clear();
       tab.anchor = -1;
       tab.focus = -1;
       tab.scrollTop = 0;
+      if (!keepSearch) {
+        tab.searchMode = false;
+        tab.searchQuery = "";
+        tab.filterQuery = "";
+      } else if (tab.searchMode) {
+        tab.searchQuery = pendingQuery;
+      } else {
+        tab.filterQuery = pendingQuery;
+      }
       applyLocalFilter(tab);
       if (tab.id === state.activeTabId) {
-        syncActiveTabUI();
+        syncActiveTabUI({ preserveFilterInput: keepSearch });
+        if (tab.searchMode && pendingQuery.trim()) {
+          runDeepSearch(tab, pendingQuery);
+        }
       } else {
         renderTabs();
       }
     } catch (err) {
       showToast(String(err), "err");
+    } finally {
+      state.dirLoading = false;
     }
   }
 
   async function runDeepSearch(tab, pattern) {
     const q = pattern.trim();
+    const searchRoot = tab.path || state.boot?.default_dir || "";
     if (!q) {
-      loadTabDirectory(tab, tab.path, { pushHistory: false });
+      loadTabDirectory(tab, searchRoot, { pushHistory: false });
       return;
     }
+    const seq = (tab.searchSeq = (tab.searchSeq || 0) + 1);
+    tab.searchMode = true;
+    tab.searchQuery = q;
     try {
       const res = await invoke("search_directory", {
-        root: tab.path,
+        root: searchRoot,
         pattern: q,
         limit: 1000,
       });
+      if (tab.searchSeq !== seq) return;
       tab.searchMode = true;
-      tab.searchQuery = q;
+      tab.searchQuery = $("fx-filter-input").value.trim() || q;
       tab.elapsedMs = res.elapsed_ms;
       tab.entries = res.results.map((r) => ({
         name: r.name,
@@ -332,14 +424,14 @@
       tab.focus = -1;
       tab.scrollTop = 0;
       if (tab.id === state.activeTabId) {
-        syncActiveTabUI();
+        syncActiveTabUI({ preserveFilterInput: true });
       }
     } catch (err) {
       showToast(String(err), "err");
     }
   }
 
-  function syncActiveTabUI() {
+  function syncActiveTabUI(opts = {}) {
     const tab = activeTab();
     renderTabs();
     renderBreadcrumbs(tab.path);
@@ -355,12 +447,16 @@
       : `${tab.filtered.length} elementos`;
 
     const fbox = $("fx-filter-box");
+    const finput = $("fx-filter-input");
+    const keepFocus = opts.preserveFilterInput || document.activeElement === finput;
     fbox.dataset.mode = tab.searchMode ? "deep" : "filter";
-    $("fx-filter-input").placeholder = tab.searchMode
-      ? "Buscar recursivo (*patron*) + Enter"
+    finput.placeholder = tab.searchMode
+      ? "Buscar recursivo (*patron*)"
       : "Filtrar carpeta (Ctrl+F)";
-    $("fx-filter-input").value = tab.searchMode ? tab.searchQuery : tab.filterQuery;
-    $("fx-filter-clear").hidden = !(tab.searchMode || tab.filterQuery);
+    if (!keepFocus) {
+      finput.value = tab.searchMode ? tab.searchQuery : tab.filterQuery;
+    }
+    $("fx-filter-clear").hidden = !(tab.searchMode || finput.value);
 
     const head = $("fx-cols-head");
     head.classList.toggle("search-cols", tab.searchMode);
@@ -621,11 +717,164 @@
     }
   }
 
+  // ========= VISOR INTEGRADO (FOTO / VIDEO CON DESCRIPTOR VERSIONADO Y FFPROBE SOLAPADO) =========
+  function verifyVideoFrameAndMark(videoEl, reqId, desc) {
+    const checkFrame = () => {
+      if (state.viewerReqId !== reqId) return;
+      if (videoEl.readyState >= 2 && videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+        try {
+          const canvas = document.createElement("canvas");
+          canvas.width = 4;
+          canvas.height = 4;
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(videoEl, 0, 0, 4, 4);
+          const data = ctx.getImageData(0, 0, 4, 4).data;
+          const nonBlank = data.some((x, idx) => idx % 4 !== 3 && x > 20);
+          state.viewerFrameVerified = nonBlank;
+        } catch (_) {
+          state.viewerFrameVerified = true;
+        }
+        if (typeof videoEl.webkitAudioDecodedByteCount === "number") {
+          state.viewerAudioBytes = videoEl.webkitAudioDecodedByteCount;
+        }
+        $("viewer-info").textContent = `${videoEl.videoWidth}×${videoEl.videoHeight} · ${formatBytes(desc.size)}`;
+        if (!state.viewerFirstMarkSent) {
+          state.viewerFirstMarkSent = true;
+          markTiming(`se ve ${desc.name}`);
+        }
+      }
+    };
+    if (typeof videoEl.requestVideoFrameCallback === "function") {
+      videoEl.requestVideoFrameCallback(() => checkFrame());
+    } else {
+      requestAnimationFrame(checkFrame);
+    }
+  }
+
+  async function openInViewer(pathOrDescriptor) {
+    const reqId = ++state.viewerReqId;
+    state.viewerPlan = null;
+    state.viewerFrameVerified = false;
+    state.viewerAudioBytes = null;
+    state.viewerError = null;
+    state.viewerFirstMarkSent = false;
+
+    const imgEl = $("viewer-img");
+    const vidEl = $("viewer-video");
+    const cloudEl = $("viewer-cloud-notice");
+    vidEl.pause();
+    vidEl.removeAttribute("src");
+    vidEl.load();
+    imgEl.hidden = true;
+    vidEl.hidden = true;
+    cloudEl.hidden = true;
+
+    let desc = typeof pathOrDescriptor === "string"
+      ? await invoke("open_media_descriptor", { path: pathOrDescriptor })
+      : pathOrDescriptor;
+    if (state.viewerReqId !== reqId) return desc;
+
+    state.viewerDesc = desc;
+    $("viewer-path").textContent = desc.path;
+    $("viewer-info").textContent = `${formatBytes(desc.size)} · v:${desc.size}:${desc.mtime_ms}`;
+    setView("viewer");
+
+    if (desc.cloud_only) {
+      cloudEl.hidden = false;
+      $("viewer-cloud-msg").textContent = `«${desc.name}» está solo en la nube (OneDrive CLOUD_ONLY). Navaja no lo descarga para vista previa.`;
+      updateTopbar();
+      return desc;
+    }
+
+    if (desc.kind === "image" && desc.media_url) {
+      imgEl.hidden = false;
+      imgEl.src = desc.media_url;
+      imgEl.decode().then(() => {
+        if (state.viewerReqId !== reqId) return;
+        $("viewer-info").textContent = `${imgEl.naturalWidth}×${imgEl.naturalHeight} · ${formatBytes(desc.size)}`;
+        requestAnimationFrame(() => {
+          if (state.viewerReqId !== reqId) return;
+          state.viewerFrameVerified = imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0;
+          if (!state.viewerFirstMarkSent) {
+            state.viewerFirstMarkSent = true;
+            markTiming("foto visible");
+            markTiming(`se ve ${desc.name}`);
+          }
+        });
+      }).catch((e) => {
+        state.viewerError = String(e);
+      });
+      return desc;
+    }
+
+    if (desc.kind === "video" && desc.media_url) {
+      vidEl.hidden = false;
+      vidEl.muted = state.muted || true;
+      vidEl.autoplay = true;
+      vidEl.playsInline = true;
+      vidEl.preload = "auto";
+
+      const cached = desc.cached_plan;
+      if (cached) {
+        state.viewerPlan = cached;
+        updateTopbar();
+      }
+
+      const startPlayback = (srcUrl) => {
+        if (state.viewerReqId !== reqId) return;
+        vidEl.src = srcUrl;
+        const onFrameTrigger = () => verifyVideoFrameAndMark(vidEl, reqId, desc);
+        vidEl.addEventListener("loadeddata", onFrameTrigger, { once: true });
+        vidEl.addEventListener("playing", onFrameTrigger, { once: true });
+        vidEl.play().catch(() => {});
+      };
+
+      // Solapar ffprobe con la precarga nativa cuando el contenedor lo permite.
+      if (cached && cached.needs_transcode && cached.transcode_url) {
+        startPlayback(cached.transcode_url);
+        return desc;
+      }
+      if (desc.preload_native_hint) {
+        startPlayback(desc.media_url);
+      }
+
+      if (!cached) {
+        invoke("probe_video_plan", {
+          path: desc.path,
+          size: desc.size,
+          mtimeMs: desc.mtime_ms,
+        }).then((plan) => {
+          if (state.viewerReqId !== reqId) return;
+          state.viewerPlan = plan;
+          updateTopbar();
+          if (plan.needs_transcode && plan.transcode_url) {
+            // Caso separado explicitamente: HEVC con transcodificacion o audio incompatible.
+            startPlayback(plan.transcode_url);
+          } else if (!desc.preload_native_hint) {
+            startPlayback(desc.media_url);
+          }
+        }).catch((e) => {
+          if (state.viewerReqId !== reqId) return;
+          state.viewerError = String(e);
+        });
+      }
+      return desc;
+    }
+
+    return desc;
+  }
+
   async function actionOpenEntry(entry) {
     if (!entry) return;
     const tab = activeTab();
     if (entry.is_dir) {
       await loadTabDirectory(tab, entry.full_path);
+    } else if (entry.kind === "image" || entry.kind === "video") {
+      try {
+        await openInViewer(entry.full_path);
+      } catch (err) {
+        showToast(String(err), "err");
+      }
     } else {
       try {
         await invoke("open_file_default", { path: entry.full_path });
@@ -680,6 +929,9 @@
     $("inspector-image").hidden = mode !== "image";
     $("inspector-video").hidden = mode !== "video";
     $("run-action-btn").textContent = mode === "image" ? "Convertir lote" : "Encoger vídeo";
+    if (mode === "video" && !state.capabilitiesLoaded) {
+      loadSystemStatus();
+    }
     renderQueue();
   }
 
@@ -1000,9 +1252,61 @@
     }
   }
 
-  // ========= SISTEMA + CARGA INICIAL =========
+  // ========= ARRANQUE RAPIDO + CARGA PEREZOSA =========
+  function populateStaticCatalog(b) {
+    $("sys-version-badge").textContent = `v${b.app_version}`;
+    $("rail-status-text").textContent = `${b.cpu_threads} hilos CPU`;
+    $("image-format-chips").innerHTML = b.image_targets
+      .map((fmt) => `<button class="chip ${fmt === state.imageFormat ? "active" : ""}" data-ifmt="${fmt}" type="button">${fmt.toUpperCase()}</button>`)
+      .join("");
+    $("video-preset-chips").innerHTML = b.video_presets
+      .map((p) => `<button class="chip ${p.id === state.videoPreset ? "active" : ""}" data-vpreset="${p.id}" type="button">${escapeHtml(p.label)} · ${p.mb} MB</button>`)
+      .join("");
+    $("sys-env-kv").innerHTML = [
+      ["Aplicación", `Navaja Desktop v${b.app_version}`],
+      ["Compilador", b.rust_version],
+      ["Hilos lógicos", `${b.cpu_threads}`],
+      ["Plataforma", `${b.os} / ${b.arch}`],
+      ["Carpeta base", b.default_dir],
+    ].map(([k, v]) => `<dt>${k}</dt><dd class="mono">${escapeHtml(v)}</dd>`).join("");
+    $("sys-formats-kv").innerHTML = [
+      ["Imagen", b.image_targets.map((x) => x.toUpperCase()).join(" · ")],
+      ["Vídeo", b.video_formats.map((x) => x.toUpperCase()).join(" · ")],
+      ["Presets MB", b.video_presets.map((p) => `${p.label} (${p.mb} MB)`).join(" · ")],
+    ].map(([k, v]) => `<dt>${k}</dt><dd class="mono">${escapeHtml(v)}</dd>`).join("");
+  }
+
+  async function loadPlacesAndDrivesDeferred() {
+    if (state.placesLoaded || !invoke) return;
+    state.placesLoaded = true;
+    try {
+      const pd = await invoke("load_places_and_drives");
+      $("fx-places").innerHTML = pd.quick_dirs
+        .map((q) => `
+          <button class="fx-place-btn" data-go-path="${escapeHtml(q.path)}" type="button" title="${escapeHtml(q.path)}">
+            <span class="fx-place-name">${escapeHtml(q.label)}</span>
+          </button>`)
+        .join("");
+
+      $("fx-drives").innerHTML = pd.drives
+        .map((d) => {
+          const usedPct = d.total_bytes > 0 ? Math.min(100, Math.round(((d.total_bytes - d.free_bytes) / d.total_bytes) * 100)) : 0;
+          const tip = d.total_bytes > 0 ? `${d.path} · ${formatBytes(d.free_bytes)} libres de ${formatBytes(d.total_bytes)}` : d.path;
+          return `
+            <button class="fx-place-btn" data-go-path="${escapeHtml(d.path)}" type="button" title="${escapeHtml(tip)}">
+              <span class="fx-drive-letter">${escapeHtml(d.letter)}:</span>
+              <span class="fx-place-name">${escapeHtml(d.label)}</span>
+              ${d.total_bytes > 0 ? `<span class="fx-drive-bar"><i style="width:${usedPct}%"></i></span>` : ""}
+            </button>`;
+        })
+        .join("");
+      syncSidebarHighlights(activeTab().path);
+    } catch (_) {}
+  }
+
   async function loadSystemStatus() {
     if (!invoke) return;
+    state.capabilitiesLoaded = true;
     try {
       const s = await invoke("system_status");
       state.system = s;
@@ -1019,11 +1323,11 @@
       ].map(([k, v]) => `<dt>${k}</dt><dd class="mono">${escapeHtml(v)}</dd>`).join("");
 
       $("sys-media-kv").innerHTML = [
-        ["Imagen", "zune-png + jpeg-encoder SIMD + fast_image_resize"],
+        ["Imagen", "zune-png + jpeg-encoder SIMD + fast_image_resize (EXIF)"],
         ["PDF", s.pdf_ready ? "lopdf nativo (unir · extraer · rotar)" : "No disponible"],
         ["FFmpeg / FFprobe", `${s.ffmpeg ? "Sí" : "No"} / ${s.ffprobe ? "Sí" : "No"}`],
         ["GPU H.264", s.gpu_label || "CPU (libx264)"],
-        ["Windows nativo", "FindFirstFileExW · SHFileOperationW · CF_HDROP"],
+        ["Windows nativo", "FindFirstFileExW · CLOUD_ONLY · SHFileOperationW · CF_HDROP"],
       ].map(([k, v]) => `<dt>${k}</dt><dd class="mono">${escapeHtml(v)}</dd>`).join("");
 
       $("sys-formats-kv").innerHTML = [
@@ -1031,43 +1335,74 @@
         ["Vídeo", s.video_formats.map((x) => x.toUpperCase()).join(" · ")],
         ["Presets MB", s.video_presets.map((p) => `${p.label} (${p.mb} MB)`).join(" · ")],
       ].map(([k, v]) => `<dt>${k}</dt><dd class="mono">${escapeHtml(v)}</dd>`).join("");
-
-      // Chips de Convertir
-      $("image-format-chips").innerHTML = s.image_targets
-        .map((fmt) => `<button class="chip ${fmt === state.imageFormat ? "active" : ""}" data-ifmt="${fmt}" type="button">${fmt.toUpperCase()}</button>`)
-        .join("");
-      $("video-preset-chips").innerHTML = s.video_presets
-        .map((p) => `<button class="chip ${p.id === state.videoPreset ? "active" : ""}" data-vpreset="${p.id}" type="button">${escapeHtml(p.label)} · ${p.mb} MB</button>`)
-        .join("");
-
-      // Lugares rápidos y Unidades de Windows en Archivos
-      $("fx-places").innerHTML = s.quick_dirs
-        .map((q) => `
-          <button class="fx-place-btn" data-go-path="${escapeHtml(q.path)}" type="button" title="${escapeHtml(q.path)}">
-            <span class="fx-place-name">${escapeHtml(q.label)}</span>
-          </button>`)
-        .join("");
-
-      $("fx-drives").innerHTML = s.drives
-        .map((d) => {
-          const usedPct = d.total_bytes > 0 ? Math.min(100, Math.round(((d.total_bytes - d.free_bytes) / d.total_bytes) * 100)) : 0;
-          const tip = d.total_bytes > 0 ? `${d.path} · ${formatBytes(d.free_bytes)} libres de ${formatBytes(d.total_bytes)}` : d.path;
-          return `
-            <button class="fx-place-btn" data-go-path="${escapeHtml(d.path)}" type="button" title="${escapeHtml(tip)}">
-              <span class="fx-drive-letter">${escapeHtml(d.letter)}:</span>
-              <span class="fx-place-name">${escapeHtml(d.label)}</span>
-              ${d.total_bytes > 0 ? `<span class="fx-drive-bar"><i style="width:${usedPct}%"></i></span>` : ""}
-            </button>`;
-        })
-        .join("");
-
-      const tab = activeTab();
-      if (!tab.path) {
-        loadTabDirectory(tab, s.default_dir);
-      }
     } catch (err) {
       showToast(String(err), "err");
     }
+  }
+
+  function handleIncomingDrop(paths) {
+    if (!Array.isArray(paths) || !paths.length) return;
+    if (!state.uiMounted) {
+      for (const p of paths) {
+        if (!state.earlyDropQueue.some((x) => x.toLowerCase() === String(p).toLowerCase())) {
+          state.earlyDropQueue.push(String(p));
+        }
+      }
+      return;
+    }
+    const allPdf = paths.every((p) => String(p).toLowerCase().endsWith(".pdf"));
+    if (state.view === "pdf" || allPdf) {
+      setView("pdf");
+      addPdfFiles(paths);
+    } else {
+      setView("convert");
+      addFilesToQueue(paths);
+    }
+  }
+
+  async function bootFast() {
+    if (!invoke) return;
+    const params = new URLSearchParams(location.search);
+    if (state.viewerOnly) {
+      $("shell").classList.add("viewer-only");
+    }
+    const b = await invoke("fast_boot_info");
+    state.boot = b;
+    state.trayMode = !!b.tray_mode;
+    state.muted = !!b.muted || params.get("muted") === "1";
+    populateStaticCatalog(b);
+    updateTopbar();
+
+    // Primer control interactivo listo (teclado, arrastre, clic) SIN esperar ffmpeg ni discos.
+    requestAnimationFrame(() => {
+      state.uiMounted = true;
+      markTiming("entrada disponible");
+      const buffered = [...(b.pending_early_drops || []), ...state.earlyDropQueue];
+      state.earlyDropQueue = [];
+      if (buffered.length) {
+        handleIncomingDrop(buffered);
+      }
+    });
+
+    const queryPath = params.get("path");
+    if (b.initial_descriptor) {
+      await openInViewer(b.initial_descriptor);
+      markTiming("todo montado");
+      return;
+    }
+    if (queryPath) {
+      await openInViewer(queryPath);
+      markTiming("todo montado");
+      return;
+    }
+
+    // Diferir listado de carpeta y lugares/unidades para que la entrada sea inmediata.
+    const tab = activeTab();
+    await loadTabDirectory(tab, b.default_dir);
+    setTimeout(async () => {
+      await loadPlacesAndDrivesDeferred();
+      markTiming("todo montado");
+    }, 30);
   }
 
   // ========= MENÚ CONTEXTUAL =========
@@ -1189,13 +1524,38 @@
       if (target) loadTabDirectory(activeTab(), target);
     });
 
+    // Barra superior fija (34 px logicos)
+    $("topbar-tools-btn").addEventListener("click", () => {
+      state.viewerOnly = false;
+      $("shell").classList.remove("viewer-only");
+      setView("files");
+    });
+    $("topbar-new-viewer-btn").addEventListener("click", async () => {
+      if (state.viewerDesc?.path && invoke) {
+        try {
+          await invoke("open_viewer_window", { path: state.viewerDesc.path });
+        } catch (err) { showToast(String(err), "err"); }
+      }
+    });
+    $("topbar-fs-btn").addEventListener("click", async () => {
+      if (invoke) {
+        await invoke("toggle_fullscreen").catch((err) => showToast(String(err), "err"));
+      }
+    });
+    $("topbar-tray-btn").addEventListener("click", async () => {
+      if (!invoke) return;
+      state.trayMode = await invoke("set_tray_mode", { enabled: !state.trayMode });
+      updateTopbar();
+      showToast(state.trayMode ? "Bandeja activa (× oculta manteniendo HWND)" : "Bandeja desactivada");
+    });
+
     // Archivos: Filtro instantáneo / Búsqueda recursiva paralela
     $("fx-search-mode-btn").addEventListener("click", () => {
       const tab = activeTab();
       tab.searchMode = !tab.searchMode;
       $("fx-filter-box").dataset.mode = tab.searchMode ? "deep" : "filter";
       $("fx-filter-input").placeholder = tab.searchMode
-        ? "Buscar recursivo (*patron*) + Enter"
+        ? "Buscar recursivo (*patron*)"
         : "Filtrar carpeta (Ctrl+F)";
       $("fx-filter-input").focus();
       if (!tab.searchMode) {
@@ -1207,7 +1567,15 @@
       const tab = activeTab();
       const val = e.target.value;
       $("fx-filter-clear").hidden = !val && !tab.searchMode;
-      if (!tab.searchMode) {
+      if (tab.searchMode) {
+        tab.searchQuery = val;
+        clearTimeout(state.searchDebounce);
+        state.searchDebounce = setTimeout(() => {
+          if (tab.searchMode && val.trim() && (tab.path || state.boot?.default_dir)) {
+            runDeepSearch(tab, val);
+          }
+        }, 120);
+      } else {
         tab.filterQuery = val;
         applyLocalFilter(tab);
         $("files-count").textContent = `${tab.filtered.length} elementos`;
@@ -1513,6 +1881,23 @@
       }
       const inInput = ["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName);
 
+      if (e.key === "F11") {
+        e.preventDefault();
+        if (invoke) invoke("toggle_fullscreen").catch(() => {});
+        return;
+      }
+
+      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        if (state.view !== "files") setView("files");
+        const tab = activeTab();
+        tab.searchMode = true;
+        $("fx-filter-box").dataset.mode = "deep";
+        $("fx-filter-input").placeholder = "Buscar recursivo (*patron*)";
+        $("fx-filter-input").focus();
+        return;
+      }
+
       if (e.ctrlKey && !e.shiftKey && !e.altKey) {
         if (e.key === "1") { e.preventDefault(); setView("files"); return; }
         if (e.key === "2") { e.preventDefault(); setView("convert"); return; }
@@ -1618,32 +2003,35 @@
       if (state.view === "files") renderVirtualRows();
     });
 
-    // Drag & Drop nativo de Tauri v2
+    // Drag & Drop nativo de Tauri v2 (con soporte de arrastre temprano deduplicado)
     if (listen) {
       listen("tauri://drag-enter", () => {
+        state.earlyDragActive = true;
         if (state.view === "convert") $("drop-overlay").hidden = false;
       });
       listen("tauri://drag-leave", () => {
+        state.earlyDragActive = false;
         $("drop-overlay").hidden = true;
       });
-      listen("tauri://drag-drop", (event) => {
+      listen("navaja-native-drop", (event) => {
+        state.earlyDragActive = false;
         $("drop-overlay").hidden = true;
-        const paths = event?.payload?.paths;
-        if (!Array.isArray(paths) || !paths.length) return;
-        const allPdf = paths.every((p) => String(p).toLowerCase().endsWith(".pdf"));
-        if (state.view === "pdf" || allPdf) {
-          setView("pdf");
-          addPdfFiles(paths);
-        } else {
-          setView("convert");
-          addFilesToQueue(paths);
-        }
+        handleIncomingDrop(event?.payload);
       });
     }
   }
 
+  window.__navaja = {
+    state,
+    setView,
+    openInViewer,
+    handleIncomingDrop,
+    runDeepSearch: (q) => runDeepSearch(activeTab(), q),
+    invoke: (cmd, args) => invoke(cmd, args),
+  };
+
   applyTheme(state.theme);
   applyRailState();
   bindEvents();
-  loadSystemStatus();
+  bootFast();
 })();

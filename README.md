@@ -4,6 +4,19 @@ Reescritura nativa en **Rust** (`x86_64-pc-windows-msvc`) de **Navaja**: explora
 
 Consulta [ARCHITECTURE.md](ARCHITECTURE.md) para el diseño completo y [`skills/navaja/SKILL.md`](skills/navaja/SKILL.md) para la skill lista para agentes.
 
+## Novedades en v0.4 (arranque gráfico, estabilidad visual, visor y regresiones)
+
+- **Arranque gráfico optimizado en `navaja-desktop.exe` (Tauri v2):** único WebView2 en paralelo con `MediaServer` en segundo plano (`OnceLock`), comando `fast_boot_info` (<1 ms sin subprocesos) y carga perezosa real de lugares/unidades, detección GPU/`ffmpeg`/`nvenc`, miniaturas y catálogo; el montaje completo baja de **2.008,5 ms (pico 2.230,3 ms)** en v0.3 a **1.560,2 ms (pico 1.672,6 ms)** (y frente a 2.640 ms en Python).
+- **Estabilidad visual, EXIF y seguridad OneDrive:**
+  - Barra superior fija de **34 px lógicos** reservada desde el primer fotograma (cero salto al activar herramientas ni al 150 % DPI).
+  - Mismo `HWND` al cambiar de vista, entrar/salir de pantalla completa (`F11`) y ocultar/restaurar desde bandeja (`NAVAJA_TRAY=1`), más segundo visor independiente (`open_viewer_window`).
+  - Orientación **EXIF** respetada en `navaja-image::probe`/conversión y en el visor (`image-orientation: from-image`).
+  - Protección estricta `is_cloud_only` (`GetFileAttributesW`: `0x1000 | 0x40000 | 0x400000`): nunca descarga archivos de OneDrive solo en la nube para vistas previas, hash, PDF ni escaneos.
+- **Visor abierto y vídeo sin latencia percibida (`crates/navaja-media` + `#view-viewer`):**
+  - Entrega de ruta y descriptor versionado `(ruta, tamaño, mtime_ms)` en la primera respuesta con reutilización e invalidación automática al sobrescribir en disco.
+  - `ffprobe` solapado con precarga nativa en H.264/VP9/AV1, verificación real de fotograma no en blanco (`requestVideoFrameCallback` + canvas 4×4) y audio, y ruta explícita `/tx/` de transcodificación fragmentada MP4 para **HEVC** (H.264 720p en **2.086,2 ms**, pico **2.326,8 ms**; HEVC `/tx/` en **2.191,2 ms**, pico **2.212,2 ms**).
+- **Suite automatizada de regresiones (`scripts/test_v04_regressions.py`) y banco de 4 hitos (`scripts/bench_v04_startup.py`):** arrastre temprano con `ñ` y tildes (`Dársena — ñ.txt`), búsqueda durante carga (`Ctrl+Mayús+F` → «Lápiz azul» conservando foco), cierre limpio en el primer pintado (`exit=0`) y ciclo completo de ventanas (segundo visor, pantalla completa, bandeja y barra de 34 px).
+
 ## Novedades en v0.3 + Agent CLI
 
 - **Motor de imagen SIMD (`crates/navaja-image`):** ruta directa `zune-png` + `jpeg-encoder` (`simd`) + `fast_image_resize` (`Lanczos3`), bajando 24 PNG (1600×1200) → JPG de **304 ms → 113,6 ms** (**5,1×** frente a Python Pillow).
@@ -22,12 +35,12 @@ cargo test --workspace --lib --bins --tests
 cargo build --release --workspace
 ```
 
-**35/35 pruebas en verde** (0 fallos) y `--smoke` de escritorio en verde (`"ok": true`). Binarios release (`lto = "fat"`, `codegen-units = 1`, `opt-level = 3`, `strip = true`, `panic = "abort"`):
+**39/39 pruebas en verde** (0 fallos), `--smoke` de escritorio en verde (`"ok": true`, v0.4.0) y **suite de regresiones gráficas v0.4 en verde** (`scripts/test_v04_regressions.py`). Binarios release (`lto = "fat"`, `codegen-units = 1`, `opt-level = 3`, `strip = true`, `panic = "abort"`):
 
 | Binario | Tamaño exacto | Tamaño | Contenido |
 |---|---:|---:|---|
-| `target\release\navaja.exe` | 7.499.264 B | **7,15 MiB** (7,50 MB) | CLI nativa (`formatos`, `info`, `convertir`, `encoger`, `pdf`, `ls`, `buscar`, `mapa`, `duplicados`, `mover`, `renombrar`, `papelera`, `hash`, `paginas`) |
-| `target\release\navaja-desktop.exe` | 11.892.224 B | **11,34 MiB** (11,89 MB) | App de escritorio Tauri v2 (WebView2) con UI monocroma embebida, 4 temas, Quick Look y todos los motores Rust |
+| `target\release\navaja.exe` | 7.498.752 B | **7,15 MiB** (7,50 MB) | CLI nativa (`formatos`, `info`, `convertir`, `encoger`, `pdf`, `ls`, `buscar`, `mapa`, `duplicados`, `mover`, `renombrar`, `papelera`, `hash`, `paginas`) |
+| `target\release\navaja-desktop.exe` | 12.113.408 B | **11,55 MiB** (12,11 MB) | App de escritorio Tauri v2 (WebView2) con carga perezosa, barra fija 34 px, visor foto/vídeo (H.264 + HEVC `/tx/`), 4 temas, Quick Look y todos los motores Rust |
 
 ## Uso de la CLI (`navaja.exe`)
 
@@ -65,7 +78,24 @@ Presets incluidos en `navaja encoger` (MB decimales, `1 MB = 1 000 000 B`):
 .\target\release\navaja-desktop.exe --smoke | Out-String
 ```
 
-## Benchmarks medidos v0.3 (Windows 11, 16 hilos, mediana)
+## Benchmarks medidos v0.4 (Windows 11, perfiles independientes, alternancia A/B y B/A)
+
+Separando los **4 hitos gráficos reales** (mediana y pico máximo) del arranque CLI:
+
+| Escenario (perfil reutilizado, A/B y B/A) | Navaja-Blood v0.4 (D3D12) | Navaja-Rust v0.4 (Tauri v2) | Navaja Python (ref.) |
+|---|---:|---:|---:|
+| Proceso creado (`proceso`) | **24,5 ms** (pico 26,9) | **20,4 ms** (pico 22,2) | — |
+| Ventana principal · entrada disponible | **561,9 ms** (pico 581,4) | 1.682,2 ms (pico 1.786,3) | 996 ms (lanzador, 862–1.112) |
+| Ventana principal · desde lanzador (`ShellExecuteExW`) | **603,9 ms** (pico 638,7) | 1.622,3 ms (pico 1.740,7) | 996 ms (862–1.112) |
+| Ventana principal · todo montado | **593,9 ms** (pico 609,0) | **1.560,2 ms** (pico 1.672,6) | 2.640 ms |
+| JPEG 1200×800 · foto visible (perfil nuevo / caliente) | 599,4 / **573,4 ms** (pico 584,2) | 1.746,6 / 1.678,0 ms (pico 1.708,9) | 980 ms (visor 2.440 ms) |
+| Vídeo H.264 720p · primer fotograma real | — (fuera de alcance) | **2.086,2 ms** (pico 2.326,8) | 2.750 ms (pico 25 s) |
+| Vídeo HEVC `.mov` · primer fotograma (`/tx/` separado) | — (fuera de alcance) | **2.191,2 ms** (pico 2.212,2) | 2.500–2.900 ms |
+| Agente `mapa` 10.000 archivos (`--json`, 20×500) | 204,6 ms (pico 210,0) | **44,1 ms** (pico 46,8) | 284,7 ms |
+
+> Nota sobre Tauri v2: la base v0.3 de `navaja-desktop.exe` pintaba en **2.008,5 ms** (pico 2.230,3 ms). En v0.4 el bloqueo de `ffmpeg`/NVENC desaparece y el montaje completo baja a **1.560,2 ms**; el suelo restante (~1,35–1,43 s) es la inicialización en frío de `CoreWebView2` sobre un perfil aislado.
+
+## Benchmarks medidos v0.3 (CLI y motores, Windows 11, 16 hilos, mediana)
 
 | Prueba | Navaja-Rust v0.3 | Navaja-Blood v0.3 | Navaja Python 3.13 | Mejora Rust vs Python |
 |---|---:|---:|---:|---:|

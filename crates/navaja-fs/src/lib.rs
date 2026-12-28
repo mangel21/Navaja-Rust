@@ -91,8 +91,8 @@ mod win {
         Storage::FileSystem::{
             FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FIND_FIRST_EX_LARGE_FETCH,
             FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, FindNextFileW,
-            GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
-            WIN32_FIND_DATAW,
+            GetDiskFreeSpaceExW, GetDriveTypeW, GetFileAttributesW, GetLogicalDrives,
+            GetVolumeInformationW, INVALID_FILE_ATTRIBUTES, WIN32_FIND_DATAW,
         },
         UI::{
             Shell::{
@@ -499,6 +499,12 @@ mod win {
         out
     }
 
+    pub fn is_cloud_only_win(path: &Path) -> bool {
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let attrs = unsafe { GetFileAttributesW(wide.as_ptr()) };
+        attrs != INVALID_FILE_ATTRIBUTES && (attrs & CLOUD_ONLY) != 0
+    }
+
     pub fn open_default_win(path: &Path) -> io::Result<()> {
         if !path.exists() {
             return Err(io::Error::new(
@@ -540,6 +546,19 @@ mod win {
             .raw_arg(format!("/select,\"{clean}\""))
             .spawn()?;
         Ok(())
+    }
+}
+
+/// Comprueba sin abrir ni descargar el archivo si está solo en la nube (OneDrive `CLOUD_ONLY`).
+pub fn is_cloud_only(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        win::is_cloud_only_win(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
     }
 }
 
@@ -1226,5 +1245,16 @@ mod tests {
         assert!(!drives.is_empty());
         let places = quick_places();
         assert!(!places.is_empty());
+    }
+
+    #[test]
+    fn cloud_only_detection() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("local.txt");
+        fs::write(&f, b"ok").unwrap();
+        assert!(!is_cloud_only(&f));
+        assert_ne!(flags_of(0x0040_0000, false) & F_CLOUD, 0);
+        assert_ne!(flags_of(0x0004_0000, false) & F_CLOUD, 0);
+        assert_ne!(flags_of(0x0000_1000, false) & F_CLOUD, 0);
     }
 }

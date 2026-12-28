@@ -1,2 +1,4 @@
 /target/
 /crates/navaja-desktop/gen/
+__pycache__/
+*.pyc

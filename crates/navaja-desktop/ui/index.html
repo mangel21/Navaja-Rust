@@ -18,7 +18,7 @@
           <line x1="14.2" y1="7.3" x2="17.7" y2="10.8" stroke="currentColor" stroke-width="1.4"/>
         </svg>
         <span class="brand-name">Navaja</span>
-        <span class="brand-ver">0.3</span>
+        <span class="brand-ver">0.4</span>
       </button>
 
       <nav class="nav">
@@ -70,6 +70,39 @@
 
     <!-- Superficie principal -->
     <main class="main">
+      <!-- Barra superior fija de 34 px logicos reservada desde el primer fotograma (0 salto a 150 % DPI) -->
+      <header id="topbar" class="topbar" aria-label="Barra superior">
+        <div class="topbar-left">
+          <span class="topbar-title" id="topbar-title">Navaja</span>
+          <span class="badge mono topbar-badge" id="topbar-badge" hidden></span>
+        </div>
+        <div class="topbar-actions">
+          <button id="topbar-tools-btn" class="tb-btn" type="button" hidden>Herramientas</button>
+          <button id="topbar-new-viewer-btn" class="tb-btn" type="button" hidden>Segundo visor</button>
+          <button id="topbar-fs-btn" class="tb-btn" type="button" title="Pantalla completa (F11)">F11</button>
+          <button id="topbar-tray-btn" class="tb-btn" type="button" title="Ocultar en bandeja al cerrar" aria-pressed="false">Bandeja</button>
+        </div>
+      </header>
+
+      <div class="views-host">
+      <!-- VISTA 0: VISOR RAPIDO (Foto / Video con descriptor versionado y 34 px reservados) -->
+      <section id="view-viewer" class="view">
+        <div class="viewer-shell">
+          <div id="viewer-stage" class="viewer-stage">
+            <img id="viewer-img" class="viewer-img" elementtiming="foto" alt="" hidden />
+            <video id="viewer-video" class="viewer-video" controls playsinline hidden></video>
+            <div id="viewer-cloud-notice" class="viewer-notice" hidden>
+              <span class="tag tag-solid"><span class="tag-text">ONEDRIVE · SOLO NUBE</span></span>
+              <p id="viewer-cloud-msg" class="meta">Este archivo está solo en la nube (CLOUD_ONLY). Navaja no lo descarga para vista previa.</p>
+            </div>
+          </div>
+          <footer class="viewer-foot">
+            <span id="viewer-path" class="mono meta"></span>
+            <span id="viewer-info" class="mono meta"></span>
+          </footer>
+        </div>
+      </section>
+
       <!-- VISTA 1: ARCHIVOS (Explorador virtualizado) -->
       <section id="view-files" class="view active">
         <div id="fx-shell" class="fx-shell" data-preview="true">
@@ -511,7 +544,7 @@
           <header class="view-head">
             <div class="head-left">
               <h1 class="view-title">Sistema</h1>
-              <span class="badge mono" id="sys-version-badge">v0.3.0</span>
+              <span class="badge mono" id="sys-version-badge">v0.4.0</span>
             </div>
             <button id="sys-refresh-btn" class="btn" type="button">Actualizar</button>
           </header>
@@ -567,6 +600,7 @@
           </div>
         </div>
       </section>
+      </div>
     </main>
   </div>
 
