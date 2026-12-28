@@ -1,0 +1,80 @@
+use serde_json::Value;
+use std::{path::Path, process::Command};
+
+fn invoke(dir: &Path, args: &[&str], success: bool) -> Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_navaja"))
+        .current_dir(dir)
+        .args(args)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.success(), success, "{output:?}");
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn commands() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    for file in ["foto10.png", "foto2.png"] {
+        image::RgbaImage::new(8, 4).save(dir.join(file)).unwrap();
+    }
+    let families = invoke(dir, &["formatos", "image"], true);
+    assert_eq!(families[0]["targets"].as_array().unwrap().len(), 9);
+    assert_eq!(invoke(dir, &["formatos", "otra"], false)["ok"], false);
+    let list = invoke(dir, &["ls", "."], true);
+    assert_eq!(list[0][0], "foto2.png");
+    assert_eq!(list[0].as_array().unwrap().len(), 4);
+    let found = invoke(dir, &["buscar", ".", "FOTO?.PNG", "--limite", "1"], true);
+    assert_eq!(found.as_array().unwrap().len(), 1);
+    let hash = invoke(dir, &["hash", "foto2.png"], true);
+    assert_eq!(hash["sha256"].as_str().unwrap().len(), 64);
+    assert_eq!(
+        invoke(dir, &["paginas", "-2,4", "4"], true),
+        serde_json::json!([0, 1, 3])
+    );
+    assert_eq!(invoke(dir, &["paginas", "5", "4"], false)["ok"], false);
+    let jobs = invoke(
+        dir,
+        &[
+            "convertir",
+            "*.png",
+            "-a",
+            "jpg",
+            "-o",
+            "out",
+            "--max-lado",
+            "4",
+            "--fondo",
+            "#ffaa00",
+            "--calidad",
+            "90",
+            "--reemplazar",
+        ],
+        true,
+    );
+    assert_eq!(jobs["jobs"].as_array().unwrap().len(), 2);
+    let meta = invoke(dir, &["info", "out", "out/foto2.jpg"], true);
+    assert_eq!(meta.as_array().unwrap().len(), 2);
+    assert_eq!(meta[0]["meta"]["width"], 4);
+    assert_eq!(meta[0]["meta"]["height"], 2);
+    assert_eq!(meta[0]["kind"], "image");
+}
+
+#[test]
+fn mixed_batch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    image::RgbImage::new(8, 8).save(dir.join("ok.png")).unwrap();
+    std::fs::write(dir.join("mal.png"), b"mal").unwrap();
+    let result = invoke(
+        dir,
+        &["convertir", "ok.png", "mal.png", "-a", "webp"],
+        false,
+    );
+    assert_eq!(result["ok"], false);
+    assert_eq!(result["jobs"][0]["status"], "done");
+    assert_eq!(result["jobs"][1]["status"], "error");
+    assert!(dir.join("ok.webp").exists());
+    assert!(!dir.join("mal.webp").exists());
+}

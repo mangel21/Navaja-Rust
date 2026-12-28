@@ -1,0 +1,10 @@
+[package]
+name = "navaja-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
