@@ -1,0 +1,27 @@
+[package]
+name = "navaja-desktop"
+version.workspace = true
+edition.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "navaja-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+image.workspace = true
+navaja-core.workspace = true
+navaja-fs.workspace = true
+navaja-image.workspace = true
+navaja-media.workspace = true
+navaja-video.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }

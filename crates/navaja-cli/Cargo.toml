@@ -16,6 +16,7 @@ navaja-core.workspace = true
 navaja-image.workspace = true
 navaja-media.workspace = true
 navaja-fs.workspace = true
+navaja-video.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

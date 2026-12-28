@@ -1,0 +1,8 @@
+{
+  "identifier": "default",
+  "description": "Permisos predeterminados para la ventana principal de Navaja",
+  "windows": ["main"],
+  "permissions": [
+    "core:default"
+  ]
+}

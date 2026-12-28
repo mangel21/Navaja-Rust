@@ -78,3 +78,19 @@ fn mixed_batch() {
     assert!(dir.join("ok.webp").exists());
     assert!(!dir.join("mal.webp").exists());
 }
+
+#[test]
+fn encoger_help_works() {
+    let output = Command::new(env!("CARGO_BIN_EXE_navaja"))
+        .args(["encoger", "--help"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("--preset"));
+    assert!(stdout.contains("--mb"));
+    assert!(stdout.contains("--formato"));
+    assert!(stdout.contains("--sin-gpu"));
+    assert!(stdout.contains("--mantener-fps"));
+    assert!(stdout.contains("--copiar"));
+}

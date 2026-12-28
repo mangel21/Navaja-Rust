@@ -1,7 +1,10 @@
 use clap::{Parser, Subcommand, ValueEnum};
-use navaja_core::{KINDS, Kind, human_size, kind_of, parse_pages};
+use navaja_core::{KINDS, Kind, human_size, kind_of, parse_pages, size_change};
 use navaja_fs::{F_DIR, Sort, list_dir, search_dir, sha256_file, sort_entries};
 use navaja_image::{Options, TARGETS, convert_batch, parse_background, probe};
+use navaja_video::{
+    OutputFormat, Preset, ShrinkOptions, TargetLimit, copy_files_to_clipboard, shrink_batch,
+};
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
@@ -35,6 +38,53 @@ enum Order {
     Fecha,
 }
 
+#[derive(ValueEnum, Clone, Copy)]
+enum VideoPresetArg {
+    Discord,
+    Nitro,
+    Whatsapp,
+    #[value(name = "whatsapp-ligero")]
+    WhatsappLigero,
+    Messenger,
+    Correo,
+}
+impl From<VideoPresetArg> for Preset {
+    fn from(value: VideoPresetArg) -> Self {
+        match value {
+            VideoPresetArg::Discord => Preset::Discord,
+            VideoPresetArg::Nitro => Preset::Nitro,
+            VideoPresetArg::Whatsapp => Preset::Whatsapp,
+            VideoPresetArg::WhatsappLigero => Preset::WhatsappLigero,
+            VideoPresetArg::Messenger => Preset::Messenger,
+            VideoPresetArg::Correo => Preset::Correo,
+        }
+    }
+}
+
+#[derive(ValueEnum, Clone, Copy)]
+enum VideoFormatArg {
+    Mp4,
+    Gif,
+}
+impl From<VideoFormatArg> for OutputFormat {
+    fn from(value: VideoFormatArg) -> Self {
+        match value {
+            VideoFormatArg::Mp4 => OutputFormat::Mp4,
+            VideoFormatArg::Gif => OutputFormat::Gif,
+        }
+    }
+}
+
+fn parse_mb(raw: &str) -> std::result::Result<f64, String> {
+    let parsed: f64 = raw
+        .trim()
+        .replace(',', ".")
+        .parse()
+        .map_err(|_| format!("Valor de MB inválido: «{raw}»."))?;
+    TargetLimit::custom_mb(parsed)?;
+    Ok(parsed)
+}
+
 #[derive(Subcommand)]
 enum Action {
     /// Muestra familias y formatos de salida
@@ -60,6 +110,34 @@ enum Action {
         max_lado: u32,
         #[arg(long,default_value="#ffffff",value_parser=parse_background)]
         fondo: [u8; 3],
+        /// Permite sustituir salidas existentes, protegiendo todas las entradas
+        #[arg(long)]
+        reemplazar: bool,
+    },
+    /// Encoge vídeos para ajustarlos a un límite estricto en MB (MP4 o GIF)
+    Encoger {
+        #[arg(required = true)]
+        rutas: Vec<PathBuf>,
+        /// Preset de destino (por defecto: discord = 20 MB)
+        #[arg(long, value_enum, conflicts_with = "mb")]
+        preset: Option<VideoPresetArg>,
+        /// Límite personalizado en MB decimales (1 MB = 1 000 000 B)
+        #[arg(long, value_parser = parse_mb)]
+        mb: Option<f64>,
+        /// Formato de salida
+        #[arg(long, value_enum, default_value = "mp4")]
+        formato: VideoFormatArg,
+        /// Desactiva la codificación por GPU (fuerza libx264)
+        #[arg(long)]
+        sin_gpu: bool,
+        /// Conserva los fotogramas por segundo originales (>35 fps)
+        #[arg(long)]
+        mantener_fps: bool,
+        /// Copia las salidas al portapapeles de Windows (CF_HDROP)
+        #[arg(long)]
+        copiar: bool,
+        #[arg(short = 'o', long = "salida")]
+        carpeta: Option<PathBuf>,
         /// Permite sustituir salidas existentes, protegiendo todas las entradas
         #[arg(long)]
         reemplazar: bool,
@@ -247,6 +325,105 @@ fn run(cli: Cli) -> Result<bool> {
             }
             if json {
                 print_json(&json!({"ok":ok,"seconds":start.elapsed().as_secs_f64(),"jobs":jobs}))?
+            }
+            return Ok(ok);
+        }
+        Action::Encoger {
+            rutas,
+            preset,
+            mb,
+            formato,
+            sin_gpu,
+            mantener_fps,
+            copiar,
+            carpeta,
+            reemplazar,
+        } => {
+            let start = Instant::now();
+            let paths = expand(rutas)?;
+            let target = match (preset, mb) {
+                (_, Some(val)) => TargetLimit::custom_mb(val).map_err(io::Error::other)?,
+                (Some(p), None) => TargetLimit::Preset(p.into()),
+                (None, None) => TargetLimit::Preset(Preset::Discord),
+            };
+            let opts = ShrinkOptions {
+                target,
+                format: formato.into(),
+                use_gpu: !sin_gpu,
+                keep_fps: mantener_fps,
+                max_height: None,
+                output_dir: carpeta,
+                overwrite: reemplazar,
+            };
+            let results = shrink_batch(&paths, &opts)?;
+            let ok = results.iter().all(|r| r.is_ok());
+            let mut outputs = Vec::new();
+            let mut jobs = Vec::new();
+            for (p, result) in paths.iter().zip(results) {
+                match result {
+                    Ok(res) => {
+                        outputs.push(res.output.clone());
+                        if json {
+                            jobs.push(json!({
+                                "op": "video.limit",
+                                "inputs": [p],
+                                "status": "done",
+                                "outputs": [res.output],
+                                "result": res,
+                                "error": Value::Null,
+                            }));
+                        } else {
+                            println!(
+                                "{} → {}  [{} · {} · {} ms]",
+                                p.display(),
+                                res.output.display(),
+                                size_change(res.input_bytes, res.output_bytes),
+                                res.encoder,
+                                res.elapsed_ms
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        if json {
+                            jobs.push(json!({
+                                "op": "video.limit",
+                                "inputs": [p],
+                                "status": "error",
+                                "outputs": [],
+                                "error": e.to_string(),
+                            }));
+                        } else {
+                            eprintln!("{} · {e}", p.display());
+                        }
+                    }
+                }
+            }
+            let mut copied = false;
+            let mut copy_error = None;
+            if copiar && !outputs.is_empty() {
+                match copy_files_to_clipboard(&outputs) {
+                    Ok(()) => {
+                        copied = true;
+                        if !json {
+                            println!("Copiado al portapapeles ({} archivo(s)).", outputs.len());
+                        }
+                    }
+                    Err(e) => {
+                        copy_error = Some(e.to_string());
+                        if !json {
+                            eprintln!("Aviso portapapeles · {e}");
+                        }
+                    }
+                }
+            }
+            if json {
+                print_json(&json!({
+                    "ok": ok,
+                    "seconds": start.elapsed().as_secs_f64(),
+                    "copied": copied,
+                    "copy_error": copy_error,
+                    "jobs": jobs
+                }))?;
             }
             return Ok(ok);
         }
