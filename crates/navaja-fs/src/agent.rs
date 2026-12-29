@@ -560,6 +560,7 @@ pub fn move_entries(
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "Indica origen y destino."));
     }
     let mut planned = HashSet::new();
+    let mut dirs = Vec::new();
     let mut steps = Vec::with_capacity(paths.len());
     let dest_key = norm_path_key(dest_dir);
     for src in paths {
@@ -568,8 +569,19 @@ pub fn move_entries(
         if meta.is_dir() && Path::new(&dest_key).starts_with(&key) {
             return Err(io::Error::other("Una carpeta no se puede mover dentro de sí misma."));
         }
-        if !planned.insert(key) {
+        if !planned.insert(key.clone()) {
             return Err(io::Error::other("Se ha indicado dos veces la misma ruta."));
+        }
+        if meta.is_dir() {
+            dirs.push(key);
+        }
+    }
+    for src in paths {
+        let key = norm_path_key(src);
+        if dirs.iter().any(|dir| dir != &key && Path::new(&key).starts_with(dir)) {
+            return Err(io::Error::other(
+                "No se puede mover a la vez una carpeta y un elemento que contiene.",
+            ));
         }
     }
     for src in paths {
@@ -743,5 +755,21 @@ mod tests {
         assert!(tr_sim.dry_run);
         assert_eq!(tr_sim.count, 1);
         assert!(Path::new(&ren.to).exists());
+    }
+
+    #[test]
+    fn move_rejects_folder_and_contained_file_consistently_in_dry_run_and_real() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("carpeta");
+        let file = dir.join("dentro.txt");
+        let dest = d.path().join("destino");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&file, b"datos").unwrap();
+
+        let paths = [dir.clone(), file.clone()];
+        assert!(move_entries(&paths, &dest, false, true).is_err());
+        assert!(move_entries(&paths, &dest, false, false).is_err());
+        assert!(dir.exists() && file.exists());
+        assert!(!dest.exists());
     }
 }
