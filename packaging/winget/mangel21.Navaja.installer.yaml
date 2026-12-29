@@ -19,7 +19,6 @@ Dependencies:
 Installers:
 - Architecture: x64
   InstallerUrl: https://github.com/mangel21/Navaja-Rust/releases/download/v1.1.0/Navaja-Rust-win64-portable.zip
-  # PENDIENTE: sustituir por el SHA256 del ZIP publicado (winget hash <zip>).
-  InstallerSha256: '0000000000000000000000000000000000000000000000000000000000000000'
+  InstallerSha256: 'A3366CF047695F5CAE17C79DD75D22E4305ED5F05D397E560A3B5EC9FFA13D92'
 ManifestType: installer
 ManifestVersion: 1.6.0

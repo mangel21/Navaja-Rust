@@ -451,7 +451,7 @@ fn materialize_inherited_page_attrs(doc: &mut Document) {
     }
 }
 
-fn save_pdf_atomic(doc: &mut Document, out_path: &Path) -> io::Result<u64> {
+fn save_pdf_atomic(doc: &mut Document, out_path: &Path) -> io::Result<(PathBuf, u64)> {
     if let Some(parent) = out_path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -468,8 +468,8 @@ fn save_pdf_atomic(doc: &mut Document, out_path: &Path) -> io::Result<u64> {
             .map_err(|e| io::Error::other(format!("Error al escribir PDF: {e}")))?;
         writer.flush()?;
     }
-    tmp.persist(out_path).map_err(|e| e.error)?;
-    Ok(fs::metadata(out_path)?.len())
+    let bytes = tmp.as_file().metadata()?.len();
+    Ok((navaja_core::persist_unique(tmp, out_path)?, bytes))
 }
 
 pub fn pdf_merge(inputs: &[PathBuf], out_path: &Path) -> io::Result<PdfOpResult> {
@@ -546,9 +546,9 @@ pub fn pdf_merge(inputs: &[PathBuf], out_path: &Path) -> io::Result<PdfOpResult>
     merged.renumber_objects();
 
     let total_pages = all_pages.len();
-    let bytes = save_pdf_atomic(&mut merged, out_path)?;
+    let (output, bytes) = save_pdf_atomic(&mut merged, out_path)?;
     Ok(PdfOpResult {
-        output: out_path.to_owned(),
+        output,
         pages: total_pages,
         bytes,
         elapsed_ms: start.elapsed().as_millis() as u64,
@@ -601,9 +601,9 @@ pub fn pdf_extract(src: &Path, page_spec: &str, out_path: &Path) -> io::Result<P
     doc.renumber_objects();
 
     let total_pages = selected_ids.len();
-    let bytes = save_pdf_atomic(&mut doc, out_path)?;
+    let (output, bytes) = save_pdf_atomic(&mut doc, out_path)?;
     Ok(PdfOpResult {
-        output: out_path.to_owned(),
+        output,
         pages: total_pages,
         bytes,
         elapsed_ms: start.elapsed().as_millis() as u64,
@@ -654,9 +654,9 @@ pub fn pdf_rotate(
     }
 
     let total_pages = page_list.len();
-    let bytes = save_pdf_atomic(&mut doc, out_path)?;
+    let (output, bytes) = save_pdf_atomic(&mut doc, out_path)?;
     Ok(PdfOpResult {
-        output: out_path.to_owned(),
+        output,
         pages: total_pages,
         bytes,
         elapsed_ms: start.elapsed().as_millis() as u64,
@@ -889,9 +889,9 @@ pub fn pdf_add_signature_rgba(
         doc.version = "1.4".into();
     }
 
-    let bytes = save_pdf_atomic(&mut doc, out_path)?;
+    let (output, bytes) = save_pdf_atomic(&mut doc, out_path)?;
     Ok(PdfOpResult {
-        output: out_path.to_owned(),
+        output,
         pages: total_pages,
         bytes,
         elapsed_ms: start.elapsed().as_millis() as u64,
@@ -981,6 +981,18 @@ pub fn create_synthetic_pdf(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extract_to_original_keeps_both_versions() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("original.pdf");
+        create_synthetic_pdf(&src, 2, None, None).unwrap();
+        let before = fs::read(&src).unwrap();
+        let result = pdf_extract(&src, "2", &src).unwrap();
+        assert_eq!(result.output, d.path().join("original (1).pdf"));
+        assert_eq!(pdf_info(&result.output).unwrap().pages, 1);
+        assert_eq!(fs::read(&src).unwrap(), before);
+    }
 
     #[test]
     fn info_merge_extract_and_rotate() {

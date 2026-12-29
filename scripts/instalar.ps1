@@ -30,7 +30,7 @@ $Textos = @{
         Compilando   = "Compilando Navaja-Rust en modo release..."
         ErrorCargo   = "cargo build ha fallado (código {0})."
         SinBinarios  = "No se encontraron navaja.exe / navaja-desktop.exe ni cargo en PATH. Descarga la release portable o instala Rust."
-        Cerrando     = "Cerrando Navaja, que estaba abierta..."
+        EnUso        = "Navaja sigue en uso. Espera a que termine el trabajo, sal también desde la bandeja y vuelve a intentarlo."
         Instalada    = "Navaja-Rust instalada en: {0}"
         AyudaCli     = "  CLI: navaja --help (abre una terminal nueva para refrescar PATH)"
         AyudaGui     = "  App: {0}"
@@ -45,7 +45,7 @@ $Textos = @{
         Compilando   = "Building Navaja-Rust in release mode..."
         ErrorCargo   = "cargo build failed (code {0})."
         SinBinarios  = "navaja.exe / navaja-desktop.exe were not found and cargo is not in PATH. Download the portable release or install Rust."
-        Cerrando     = "Closing Navaja, which was running..."
+        EnUso        = "Navaja is running. Wait for work to finish, quit the app from the tray and try again."
         Instalada    = "Navaja-Rust installed in: {0}"
         AyudaCli     = "  CLI: navaja --help (open a new terminal to refresh PATH)"
         AyudaGui     = "  App: {0}"
@@ -107,29 +107,67 @@ function New-Shortcut([string]$LnkPath, [string]$Target, [string]$Arguments, [st
     $sc.Save()
 }
 
-# Un .exe en uso (p. ej. precargado en la bandeja) no se puede sobrescribir ni borrar.
-function Stop-InstalledNavaja {
-    $paths = $Binarios | ForEach-Object { Join-Path $Destino $_ }
-    $running = @(Get-Process -Name "navaja", "navaja-desktop" -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -and ($paths -contains $_.Path) })
-    if ($running.Count -eq 0) { return }
-    Write-Host $T.Cerrando -ForegroundColor Cyan
-    $running | Stop-Process -Force -ErrorAction SilentlyContinue
-    $running | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
+# Las dos variantes pueden compartir un destino. Solo gestionamos la copia de
+# vcruntime que pusimos allí y que nadie ha cambiado desde entonces.
+$RuntimePath = Join-Path $Destino "vcruntime140.dll"
+$RuntimeReceipt = Join-Path $Destino ".navaja-vcruntime140.sha256"
+
+function Test-NavajaRuntime {
+    if (-not (Test-Path -LiteralPath $RuntimeReceipt -PathType Leaf)) { return $false }
+    if (-not (Test-Path -LiteralPath $RuntimePath -PathType Leaf)) { return $false }
+    $hash = (Get-FileHash -LiteralPath $RuntimePath -Algorithm SHA256).Hash
+    return $hash -eq [IO.File]::ReadAllText($RuntimeReceipt).Trim()
 }
 
+function Install-NavajaRuntime([string]$Source) {
+    if (-not $Source -or -not (Test-Path -LiteralPath $Source -PathType Leaf)) { return }
+    if ($Source -ieq $RuntimePath) { return }
+    if (Test-Path -LiteralPath $RuntimePath) {
+        if (-not (Test-NavajaRuntime)) { return }
+        if ((Get-Item -LiteralPath $RuntimePath).VersionInfo.FileVersionRaw -ge (Get-Item -LiteralPath $Source).VersionInfo.FileVersionRaw) { return }
+    }
+    Copy-Item -LiteralPath $Source -Destination $RuntimePath -Force
+    [IO.File]::WriteAllText($RuntimeReceipt, (Get-FileHash -LiteralPath $RuntimePath -Algorithm SHA256).Hash)
+}
+
+function Remove-NavajaRuntime {
+    foreach ($name in "navaja.exe", "navaja-desktop.exe", "navaja-blood.exe", "navaja-blood-ui.exe") {
+        if (Test-Path -LiteralPath (Join-Path $Destino $name)) { return }
+    }
+    if (Test-NavajaRuntime) {
+        Remove-Item -LiteralPath $RuntimePath -Force
+        Remove-Item -LiteralPath $RuntimeReceipt -Force
+    }
+}
+
+function Assert-NavajaIdle {
+    $paths = $Binarios | ForEach-Object { Join-Path $Destino $_ }
+    foreach ($proc in Get-Process -Name "navaja", "navaja-desktop" -ErrorAction SilentlyContinue) {
+        if ($proc.Path -and ($paths -contains $proc.Path)) { throw $T.EnUso }
+    }
+}
+
+$guiDst = Join-Path $Destino "navaja-desktop.exe"
 if ($Desinstalar) {
-    Stop-InstalledNavaja
+    Assert-NavajaIdle
     $restos = @($Binarios | ForEach-Object { Join-Path $Destino $_ })
     if (-not $SoloCarpeta) {
         Update-UserPath $Destino $false
         foreach ($clave in $ClavesMenu) {
-            [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($clave, $false)
+            $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("$clave\command")
+            if ($null -eq $key) { continue }
+            try { $own = $key.GetValue("") -eq ('"{0}" --abrir "%1"' -f $guiDst) } finally { $key.Dispose() }
+            if ($own) { [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($clave, $false) }
         }
-        $restos += $Accesos
+        foreach ($link in $Accesos) {
+            if (Test-Path -LiteralPath $link -PathType Leaf) {
+                $shell = New-Object -ComObject WScript.Shell
+                if ($shell.CreateShortcut($link).TargetPath -ieq $guiDst) { $restos += $link }
+            }
+        }
     }
     foreach ($ruta in $restos) {
-        if (Test-Path -LiteralPath $ruta) {
+        if (Test-Path -LiteralPath $ruta -PathType Leaf) {
             Remove-Item -LiteralPath $ruta -Force -ErrorAction SilentlyContinue
         }
     }
@@ -138,10 +176,11 @@ if ($Desinstalar) {
         $pendientes | ForEach-Object { Write-Host ($T.Restos -f $_) -ForegroundColor Red }
         exit 1
     }
+    Remove-NavajaRuntime
     # Solo se borra la carpeta si queda vacía: -Destino puede ser una carpeta con cosas del usuario.
     if (Test-Path -LiteralPath $Destino) {
         if (@(Get-ChildItem -LiteralPath $Destino -Force).Count -eq 0) {
-            Remove-Item -LiteralPath $Destino -Force
+            [IO.Directory]::Delete($Destino, $false)
         } else {
             Write-Host ($T.Conservada -f $Destino) -ForegroundColor Yellow
         }
@@ -172,15 +211,15 @@ if (-not $origen) {
     $origen = Join-Path $RepoRoot "target\release"
 }
 
-New-Item -ItemType Directory -Path $Destino -Force | Out-Null
+[void][IO.Directory]::CreateDirectory($Destino)
 if ((Resolve-Path -LiteralPath $origen).ProviderPath.TrimEnd('\') -ine $Destino.TrimEnd('\')) {
-    Stop-InstalledNavaja
+    Assert-NavajaIdle
     foreach ($exe in $Binarios) {
         Copy-Item -LiteralPath (Join-Path $origen $exe) -Destination (Join-Path $Destino $exe) -Force
     }
+    Install-NavajaRuntime (Join-Path $origen "vcruntime140.dll")
 }
 
-$guiDst = Join-Path $Destino "navaja-desktop.exe"
 if (-not $SoloCarpeta) {
     Update-UserPath $Destino $true
     New-Shortcut $Accesos[0] $guiDst "" $Destino $T.DescMenu

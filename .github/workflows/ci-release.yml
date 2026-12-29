@@ -43,6 +43,13 @@ jobs:
           New-Item -ItemType Directory -Path dist -Force | Out-Null
           Copy-Item target\release\navaja.exe dist\
           Copy-Item target\release\navaja-desktop.exe dist\
+          $vcDll = Get-ChildItem "C:\Program Files\Microsoft Visual Studio" -Recurse -Filter vcruntime140.dll -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\x64\\Microsoft\.VC14\d\.CRT\\' } |
+            Select-Object -First 1
+          if (-not $vcDll) { $vcDll = Get-Item "C:\Windows\System32\vcruntime140.dll" -ErrorAction SilentlyContinue }
+          if (-not $vcDll) { throw "No se encontro vcruntime140.dll para empaquetar junto a los ejecutables." }
+          Copy-Item $vcDll.FullName dist\vcruntime140.dll
+          pwsh -NoProfile -File scripts\audit-imports.ps1 -Path dist -AllowAppLocalVcruntime
           Copy-Item scripts\instalar.ps1 dist\
           Copy-Item scripts\instalar.cmd dist\
           Copy-Item README.md, LICENSE, CHANGELOG.md dist\

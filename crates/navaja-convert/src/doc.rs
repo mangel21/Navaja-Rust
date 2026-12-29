@@ -1,10 +1,15 @@
 use crate::data::{
-    ConvertFileResult, decode_html_entities, ensure_local, escape_html, parse_html_table,
-    parse_markdown_table, resolve_output_path, strip_bom, write_markdown_table,
-    write_string_atomic,
+    ConvertFileResult, TextBatch, decode_html_entities, ensure_local, escape_html,
+    parse_html_table, parse_markdown_table, read_text, resolve_output_path, strip_bom,
+    write_markdown_table,
 };
 use navaja_core::ext_of;
-use std::{fs, io, path::Path, time::Instant};
+use std::{
+    fs,
+    io::{self, Write},
+    path::Path,
+    time::Instant,
+};
 
 pub const DOC_TARGETS: &[&str] = &["html", "md", "txt"];
 
@@ -47,9 +52,14 @@ fn render_inline_md(s: &str) -> String {
             }
         }
         // Bold: **...** or __...__
-        if i + 1 < n && ((chars[i] == '*' && chars[i + 1] == '*') || (chars[i] == '_' && chars[i + 1] == '_')) {
+        if i + 1 < n
+            && ((chars[i] == '*' && chars[i + 1] == '*')
+                || (chars[i] == '_' && chars[i + 1] == '_'))
+        {
             let marker = chars[i];
-            if let Some(end) = (i + 2..n.saturating_sub(1)).find(|&j| chars[j] == marker && chars[j + 1] == marker) {
+            if let Some(end) =
+                (i + 2..n.saturating_sub(1)).find(|&j| chars[j] == marker && chars[j + 1] == marker)
+            {
                 let inner: String = chars[i + 2..end].iter().collect();
                 out.push_str("<strong>");
                 out.push_str(&render_inline_md(&inner));
@@ -424,7 +434,10 @@ pub fn html_to_markdown(html: &str) -> String {
             continue;
         }
 
-        let next_lt = cleaned[pos..].find('<').map(|r| pos + r).unwrap_or(cleaned.len());
+        let next_lt = cleaned[pos..]
+            .find('<')
+            .map(|r| pos + r)
+            .unwrap_or(cleaned.len());
         let text = decode_html_entities(&cleaned[pos..next_lt]);
         if in_pre {
             out.push_str(&text);
@@ -482,7 +495,11 @@ pub fn html_to_text(html: &str) -> String {
                 (false, "br") => out.push('\n'),
                 (false, "li") => out.push_str("\n- "),
                 (true, "td" | "th") => out.push('\t'),
-                (false | true, "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "tr" | "blockquote" | "hr") => {
+                (
+                    false | true,
+                    "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "tr" | "blockquote"
+                    | "hr",
+                ) => {
                     out.push('\n');
                 }
                 _ => {}
@@ -490,7 +507,10 @@ pub fn html_to_text(html: &str) -> String {
             pos += gt_rel + 1;
             continue;
         }
-        let next_lt = cleaned[pos..].find('<').map(|r| pos + r).unwrap_or(cleaned.len());
+        let next_lt = cleaned[pos..]
+            .find('<')
+            .map(|r| pos + r)
+            .unwrap_or(cleaned.len());
         let text = decode_html_entities(&cleaned[pos..next_lt]);
         if in_pre {
             out.push_str(&text);
@@ -524,55 +544,67 @@ pub fn convert_doc_file(
     output: Option<&Path>,
     overwrite: bool,
 ) -> io::Result<ConvertFileResult> {
-    ensure_local(input)?;
-    let start = Instant::now();
-    let target = target_fmt
-        .trim()
-        .trim_start_matches('.')
-        .to_ascii_lowercase();
-    let norm_target = match target.as_str() {
-        "html" | "htm" => "html",
-        "md" | "markdown" => "md",
-        "txt" | "text" => "txt",
-        other => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("Formato de documento no soportado «{other}». Usa: html, md o txt."),
-            ));
-        }
-    };
+    TextBatch::new(&[input.to_path_buf()], overwrite).convert_doc(input, target_fmt, output)
+}
 
-    let input_bytes = fs::metadata(input)?.len();
-    let raw = fs::read_to_string(input)?;
-    let src_ext = ext_of(input);
-    let title = input
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "Documento".to_owned());
+impl TextBatch {
+    pub fn convert_doc(
+        &mut self,
+        input: &Path,
+        target_fmt: &str,
+        output: Option<&Path>,
+    ) -> io::Result<ConvertFileResult> {
+        ensure_local(input)?;
+        let start = Instant::now();
+        let target = target_fmt
+            .trim()
+            .trim_start_matches('.')
+            .to_ascii_lowercase();
+        let norm_target = match target.as_str() {
+            "html" | "htm" => "html",
+            "md" | "markdown" => "md",
+            "txt" | "text" => "txt",
+            other => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("Formato de documento no soportado «{other}». Usa: html, md o txt."),
+                ));
+            }
+        };
 
-    let converted = match (src_ext.as_str(), norm_target) {
-        ("md" | "markdown", "html") => markdown_to_html(&raw, &title),
-        ("md" | "markdown", "txt") => markdown_to_text(&raw),
-        ("md" | "markdown", "md") => strip_bom(&raw).to_owned(),
-        ("html" | "htm", "md") => html_to_markdown(&raw),
-        ("html" | "htm", "txt") => html_to_text(&raw),
-        ("html" | "htm", "html") => strip_bom(&raw).to_owned(),
-        (_, "html") => markdown_to_html(&raw, &title),
-        (_, "md") => strip_bom(&raw).to_owned(),
-        (_, "txt") => strip_bom(&raw).to_owned(),
-        _ => unreachable!(),
-    };
+        let input_bytes = fs::metadata(input)?.len();
+        let raw = read_text(input)?;
+        let src_ext = ext_of(input);
+        let title = input
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Documento".to_owned());
 
-    let out_path = resolve_output_path(input, norm_target, output, overwrite)?;
-    let output_bytes = write_string_atomic(&out_path, &converted)?;
-    Ok(ConvertFileResult {
-        input: input.to_path_buf(),
-        output: out_path,
-        input_bytes,
-        output_bytes,
-        target: norm_target.to_owned(),
-        elapsed_ms: start.elapsed().as_millis() as u64,
-    })
+        let converted = match (src_ext.as_str(), norm_target) {
+            ("md" | "markdown", "html") => markdown_to_html(&raw, &title),
+            ("md" | "markdown", "txt") => markdown_to_text(&raw),
+            ("md" | "markdown", "md") => strip_bom(&raw).to_owned(),
+            ("html" | "htm", "md") => html_to_markdown(&raw),
+            ("html" | "htm", "txt") => html_to_text(&raw),
+            ("html" | "htm", "html") => strip_bom(&raw).to_owned(),
+            (_, "html") => markdown_to_html(&raw, &title),
+            (_, "md") => strip_bom(&raw).to_owned(),
+            (_, "txt") => strip_bom(&raw).to_owned(),
+            _ => unreachable!(),
+        };
+
+        let path = resolve_output_path(input, norm_target, output)?;
+        let (out_path, output_bytes) =
+            self.write_atomic(&path, |f| f.write_all(converted.as_bytes()))?;
+        Ok(ConvertFileResult {
+            input: input.to_path_buf(),
+            output: out_path,
+            input_bytes,
+            output_bytes,
+            target: norm_target.to_owned(),
+            elapsed_ms: start.elapsed().as_millis() as u64,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -581,7 +613,8 @@ mod tests {
 
     #[test]
     fn markdown_html_text_conversions() {
-        let md = "# Título con ñ\n\nPárrafo con **negrita**, *cursiva* y `código`.\n\n- Uno\n- Dos\n";
+        let md =
+            "# Título con ñ\n\nPárrafo con **negrita**, *cursiva* y `código`.\n\n- Uno\n- Dos\n";
         let html = markdown_to_html(md, "Prueba");
         assert!(html.contains("<h1>Título con ñ</h1>"));
         assert!(html.contains("<strong>negrita</strong>"));

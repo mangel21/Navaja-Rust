@@ -1,12 +1,13 @@
 use crate::{
     F_CLOUD, F_DIR, F_LINK, SKIP_DIRS, list_dir, rename_entry, sha256_file, trash_paths,
 };
-use navaja_core::{Kind, human_size, kind_of, unique_path};
+use navaja_core::{Kind, human_size, kind_of};
+use crate::explorer::norm_path_key;
 use rayon::prelude::*;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
@@ -459,9 +460,11 @@ pub struct MoveStep {
     pub dry_run: bool,
 }
 
-fn preview_unique_dest(dest_dir: &Path, file_name: &str, overwrite: bool) -> (PathBuf, bool) {
+fn preview_unique_dest(
+    dest_dir: &Path, file_name: &str, overwrite: bool, planned: &HashSet<String>,
+) -> (PathBuf, bool) {
     let base = dest_dir.join(file_name);
-    if overwrite || !base.exists() {
+    if (overwrite || !base.exists()) && !planned.contains(&norm_path_key(&base)) {
         return (base, false);
     }
     let stem = base
@@ -475,83 +478,117 @@ fn preview_unique_dest(dest_dir: &Path, file_name: &str, overwrite: bool) -> (Pa
             None => format!("{stem} ({n})"),
         };
         let cand = dest_dir.join(candidate_name);
-        if !cand.exists() {
+        if !cand.exists() && !planned.contains(&norm_path_key(&cand)) {
             return (cand, true);
         }
     }
     unreachable!()
 }
 
-/// Mueve rutas a `dest_dir` protegiendo colisiones (`unique_path` cuando `!overwrite`).
-/// Con `dry_run = true` devuelve el plan exacto sin modificar el disco.
+// No quitar una reserva antes de renombrar: otra aplicación podría ocupar el nombre.
+#[cfg(windows)]
+pub(crate) fn rename_new(src: &Path, dst: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+    fn wide(path: &Path) -> io::Result<Vec<u16>> {
+        let absolute = std::path::absolute(path)?;
+        let mut name: Vec<_> = absolute.as_os_str().encode_wide().collect();
+        if name.contains(&0) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Ruta no válida."));
+        }
+        if name.len() >= 248 && !name.starts_with(&[92, 92, 63, 92]) {
+            if name.starts_with(&[92, 92]) {
+                name.splice(..2, r"\\?\UNC\".encode_utf16());
+            } else {
+                name.splice(..0, r"\\?\".encode_utf16());
+            }
+        }
+        name.push(0);
+        Ok(name)
+    }
+    let from = wide(src)?;
+    let to = wide(dst)?;
+    // SAFETY: las dos rutas UTF-16 terminan en NUL y viven hasta el retorno.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn rename_new(src: &Path, dst: &Path) -> io::Result<()> {
+    if dst.try_exists()? {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    fs::rename(src, dst)
+}
+
+pub(crate) fn move_exact(src: &Path, dst: &Path, replace: bool) -> io::Result<()> {
+    let result = if replace { fs::rename(src, dst) } else { rename_new(src, dst) };
+    match result {
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
+            if !fs::symlink_metadata(src)?.is_file() || crate::is_cloud_only(src) {
+                return Err(io::Error::other("Entre unidades solo se mueven archivos locales."));
+            }
+            let tmp = tempfile::NamedTempFile::new_in(dst.parent().unwrap_or(Path::new(".")))?;
+            let size = fs::metadata(src)?.len();
+            if fs::copy(src, tmp.path())? != size || tmp.as_file().metadata()?.len() != size {
+                return Err(io::Error::other("La copia no tiene el tamaño esperado."));
+            }
+            tmp.as_file().sync_all()?;
+            if replace {
+                tmp.persist(dst).map_err(|e| e.error)?;
+            } else {
+                tmp.persist_noclobber(dst).map_err(|e| e.error)?;
+            }
+            fs::remove_file(src).map_err(|e| io::Error::other(format!(
+                "Se copió a «{}», pero se conserva el original: {e}", dst.display()
+            )))
+        }
+        other => other,
+    }
+}
+
+/// El simulador y la ejecución comparten el mismo plan, incluidas las colisiones internas.
 pub fn move_entries(
     paths: &[PathBuf],
     dest_dir: &Path,
     overwrite: bool,
     dry_run: bool,
 ) -> io::Result<Vec<MoveStep>> {
-    if paths.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Indica al menos una ruta para mover.",
-        ));
+    if paths.is_empty() || dest_dir.as_os_str().is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Indica origen y destino."));
     }
-    if !dry_run {
-        fs::create_dir_all(dest_dir)?;
-    }
-
+    let mut planned = HashSet::new();
     let mut steps = Vec::with_capacity(paths.len());
+    let dest_key = norm_path_key(dest_dir);
     for src in paths {
-        if !src.exists() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("No existe «{}».", src.display()),
-            ));
+        let meta = fs::symlink_metadata(src)?;
+        let key = norm_path_key(src);
+        if meta.is_dir() && Path::new(&dest_key).starts_with(&key) {
+            return Err(io::Error::other("Una carpeta no se puede mover dentro de sí misma."));
         }
-        let name = src
-            .file_name()
-            .and_then(|n| n.to_str())
+        if !planned.insert(key) {
+            return Err(io::Error::other("Se ha indicado dos veces la misma ruta."));
+        }
+    }
+    for src in paths {
+        let name = src.file_name().and_then(|n| n.to_str())
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Ruta sin nombre final."))?;
-
-        if dry_run {
-            let (target, renamed) = preview_unique_dest(dest_dir, name, overwrite);
-            steps.push(MoveStep {
-                from: src.to_string_lossy().into_owned(),
-                to: target.to_string_lossy().into_owned(),
-                collision_renamed: renamed,
-                dry_run: true,
-            });
-            continue;
-        }
-
-        let base = dest_dir.join(name);
-        let target = if overwrite {
-            base
-        } else if src.is_dir() {
-            preview_unique_dest(dest_dir, name, false).0
-        } else {
-            let p = unique_path(&base)?;
-            // Liberar archivo vacío reservado justo antes del rename atómico en destino.
-            let _ = fs::remove_file(&p);
-            p
-        };
-        let collision_renamed = target != dest_dir.join(name);
-
-        if let Err(err) = fs::rename(src, &target) {
-            // Respaldo entre volúmenes distintos solo para archivos regulares.
-            if src.is_file() {
-                fs::copy(src, &target)?;
-                fs::remove_file(src)?;
-            } else {
-                return Err(err);
-            }
-        }
+        let (target, renamed) = preview_unique_dest(dest_dir, name, overwrite, &planned);
+        planned.insert(norm_path_key(&target));
         steps.push(MoveStep {
             from: src.to_string_lossy().into_owned(),
             to: target.to_string_lossy().into_owned(),
-            collision_renamed,
-            dry_run: false,
+            collision_renamed: renamed,
+            dry_run,
         });
+    }
+    if !dry_run {
+        fs::create_dir_all(dest_dir)?;
+        for (src, step) in paths.iter().zip(&steps) {
+            move_exact(src, Path::new(&step.to), overwrite && !step.collision_renamed)?;
+        }
     }
     Ok(steps)
 }
@@ -653,6 +690,24 @@ mod tests {
         assert_eq!(dups.total_groups, 1);
         assert_eq!(dups.total_wasted_bytes, 8192);
         assert_eq!(dups.groups[0].files.len(), 2);
+    }
+
+    #[test]
+    fn preview_accounts_for_identical_names_in_one_batch() {
+        let d = tempfile::tempdir().unwrap();
+        let dest = d.path().join("out");
+        let files = ["a", "b"].map(|dir| d.path().join(dir).join("nota.txt"));
+        for f in &files {
+            fs::create_dir(f.parent().unwrap()).unwrap();
+            fs::write(f, "contenido").unwrap();
+        }
+        let preview = move_entries(&files, &dest, false, true).unwrap();
+        assert!(!dest.exists());
+        assert_ne!(preview[0].to, preview[1].to);
+        let done = move_entries(&files, &dest, false, false).unwrap();
+        assert_eq!(preview[1].to, done[1].to);
+        assert!(move_exact(Path::new(&done[0].to), Path::new(&done[1].to), false).is_err());
+        assert!(dest.join("nota.txt").exists());
     }
 
     #[test]

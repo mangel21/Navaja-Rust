@@ -10,6 +10,7 @@ serde.workspace = true
 serde_json = { version = "1", features = ["preserve_order"] }
 tempfile.workspace = true
 walkdir = "2"
+encoding_rs = "0.8"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 calamine = "0.41"
 rust_xlsxwriter = "0.107"

@@ -1,4 +1,4 @@
-use crate::{is_cloud_only, validate_windows_name};
+use crate::{agent::rename_new, is_cloud_only, validate_windows_name};
 use navaja_core::unique_path;
 use serde::Serialize;
 use std::{
@@ -10,12 +10,12 @@ use std::{
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
-fn norm_path_key(p: &Path) -> String {
+pub(crate) fn norm_path_key(p: &Path) -> String {
     let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
     let s = abs.to_string_lossy();
     #[cfg(windows)]
     {
-        s.strip_prefix(r"\\?\").unwrap_or(&s).to_ascii_lowercase()
+        s.strip_prefix(r"\\?\").unwrap_or(&s).to_lowercase()
     }
     #[cfg(not(windows))]
     {
@@ -319,9 +319,9 @@ pub fn execute_rename_pairs(
     if !needs_two_phase {
         let mut done: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(active.len());
         for (from, to) in &active {
-            if let Err(err) = fs::rename(from, to) {
+            if let Err(err) = rename_new(from, to) {
                 for (orig, dst) in done.into_iter().rev() {
-                    let _ = fs::rename(&dst, &orig);
+                    let _ = rename_new(&dst, &orig);
                 }
                 return Err(err);
             }
@@ -341,14 +341,14 @@ pub fn execute_rename_pairs(
             Ok(t) => t,
             Err(err) => {
                 for (orig, tmp_path, _) in staged.into_iter().rev() {
-                    let _ = fs::rename(&tmp_path, &orig);
+                    let _ = rename_new(&tmp_path, &orig);
                 }
                 return Err(err);
             }
         };
-        if let Err(err) = fs::rename(from, &tmp) {
+        if let Err(err) = rename_new(from, &tmp) {
             for (orig, tmp_path, _) in staged.into_iter().rev() {
-                let _ = fs::rename(&tmp_path, &orig);
+                let _ = rename_new(&tmp_path, &orig);
             }
             return Err(err);
         }
@@ -358,15 +358,15 @@ pub fn execute_rename_pairs(
     // Fase 2: mover cada temporal a su destino final.
     let mut committed: Vec<usize> = Vec::with_capacity(staged.len());
     for (idx, (_, tmp, to)) in staged.iter().enumerate() {
-        if let Err(err) = fs::rename(tmp, to) {
+        if let Err(err) = rename_new(tmp, to) {
             // Revertir fase 2 -> temporales
             for done_idx in committed.into_iter().rev() {
                 let (_, ref t, ref dst) = staged[done_idx];
-                let _ = fs::rename(dst, t);
+                let _ = rename_new(dst, t);
             }
             // Revertir fase 1 -> orígenes
             for (orig, tmp_path, _) in staged.into_iter().rev() {
-                let _ = fs::rename(&tmp_path, &orig);
+                let _ = rename_new(&tmp_path, &orig);
             }
             return Err(err);
         }
@@ -509,6 +509,8 @@ pub enum UndoAction {
 pub struct UndoOutcome {
     pub action_kind: &'static str,
     pub undone: Vec<String>,
+    /// Rutas efectivamente restauradas (desde, hasta), incluso al deshacer desde otra ventana.
+    pub restored: Vec<(String, String)>,
     pub skipped: Vec<String>,
     pub summary: String,
     pub remaining: usize,
@@ -567,6 +569,7 @@ impl UndoStack {
                 if !path.exists() {
                     return Ok(UndoOutcome {
                         action_kind: "create_dir",
+                        restored: Vec::new(),
                         undone: Vec::new(),
                         skipped: vec![format!("La carpeta «{label}» ya no existe.")],
                         summary: format!("Omitido: la carpeta «{label}» ya no existe."),
@@ -576,6 +579,7 @@ impl UndoStack {
                 if !path.is_dir() {
                     return Ok(UndoOutcome {
                         action_kind: "create_dir",
+                        restored: Vec::new(),
                         undone: Vec::new(),
                         skipped: vec![format!("«{label}» ya no es una carpeta.")],
                         summary: format!("Omitido: «{label}» ya no es una carpeta."),
@@ -585,6 +589,7 @@ impl UndoStack {
                 match fs::remove_dir(&path) {
                     Ok(()) => Ok(UndoOutcome {
                         action_kind: "create_dir",
+                        restored: Vec::new(),
                         undone: vec![path.to_string_lossy().into_owned()],
                         skipped: Vec::new(),
                         summary: format!("Se eliminó la carpeta vacía «{label}»."),
@@ -592,6 +597,7 @@ impl UndoStack {
                     }),
                     Err(_) => Ok(UndoOutcome {
                         action_kind: "create_dir",
+                        restored: Vec::new(),
                         undone: Vec::new(),
                         skipped: vec![format!(
                             "No se eliminó «{label}» porque ya contiene archivos."
@@ -672,8 +678,22 @@ fn undo_path_pairs(
         safe_reverse.push((src, dst));
     }
 
-    let (restored, _) = execute_rename_pairs(&safe_reverse, false)?;
-    let undone: Vec<String> = restored.into_iter().map(|(_, to)| to).collect();
+    let restored = if kind == "move" {
+        let mut done = Vec::new();
+        for (src, dst) in safe_reverse {
+            match crate::agent::move_exact(&src, &dst, false) {
+                Ok(()) => done.push((
+                    src.to_string_lossy().into_owned(),
+                    dst.to_string_lossy().into_owned(),
+                )),
+                Err(e) => skipped.push(format!("No se pudo restaurar «{}»: {e}", dst.display())),
+            }
+        }
+        done
+    } else {
+        execute_rename_pairs(&safe_reverse, false)?.0
+    };
+    let undone: Vec<_> = restored.iter().map(|(_, to)| to.clone()).collect();
 
     let summary = if undone.is_empty() && !skipped.is_empty() {
         format!(
@@ -701,6 +721,7 @@ fn undo_path_pairs(
     Ok(UndoOutcome {
         action_kind: kind,
         undone,
+        restored,
         skipped,
         summary,
         remaining,
@@ -796,6 +817,44 @@ mod tests {
         assert!(!p_disk.ok);
         assert!(batch_rename_apply(&[a.clone()], "ocupado").is_err());
         assert_eq!(fs::read(&existing).unwrap(), b"x");
+    }
+
+    #[test]
+    fn rename_refuses_late_collisions_and_rolls_back() {
+        for staged in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let [a, b, x, y] = ["a", "b", "x", "y"].map(|n| d.path().join(n));
+            fs::write(&a, "a").unwrap();
+            fs::write(&b, "b").unwrap();
+            fs::write(&y, "otro").unwrap();
+            let pairs = [(a.clone(), x.clone()), (b.clone(), y.clone())];
+            assert!(execute_rename_pairs(&pairs, staged).is_err());
+            assert_eq!(fs::read(a).unwrap(), b"a");
+            assert_eq!(fs::read(b).unwrap(), b"b");
+            assert_eq!(fs::read(y).unwrap(), b"otro");
+            assert!(!x.exists());
+            assert_eq!(fs::read_dir(d.path()).unwrap().count(), 3);
+        }
+    }
+
+    #[test]
+    fn undo_reports_only_restored_folders() {
+        let d = tempfile::tempdir().unwrap();
+        let [a, b, x, y] = ["a", "b", "x", "y"].map(|n| d.path().join(n));
+        for dir in [&x, &y, &b] {
+            fs::create_dir(dir).unwrap();
+        }
+        let mut stack = UndoStack::new();
+        stack.push(UndoAction::Move {
+            pairs: vec![(a.clone(), x.clone()), (b, y.clone())],
+        });
+        let result = stack.undo_last().unwrap();
+        assert_eq!(result.skipped.len(), 1);
+        assert!(y.is_dir() && a.is_dir());
+        assert_eq!(result.restored, vec![(
+            x.to_string_lossy().into_owned(),
+            a.to_string_lossy().into_owned(),
+        )]);
     }
 
     #[test]

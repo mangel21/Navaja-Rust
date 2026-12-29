@@ -8,7 +8,8 @@
     },
     "architecture": {
         "64bit": {
-            "url": "https://github.com/mangel21/Navaja-Rust/releases/download/v1.1.0/Navaja-Rust-win64-portable.zip"
+            "url": "https://github.com/mangel21/Navaja-Rust/releases/download/v1.1.0/Navaja-Rust-win64-portable.zip",
+            "hash": "a3366cf047695f5cae17c79dd75d22e4305ed5f05d397e560a3b5ec9ffa13d92"
         }
     },
     "bin": [

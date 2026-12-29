@@ -187,13 +187,26 @@ pub fn size_change(before: u64, after: u64) -> String {
     )
 }
 
-/// Crea un archivo vacío de forma exclusiva, incluso entre procesos.
-pub fn unique_path(path: &Path) -> io::Result<PathBuf> {
+fn numbered_path(path: &Path, index: u64) -> io::Result<PathBuf> {
     let stem = path
         .file_stem()
         .ok_or_else(|| io::Error::other("Falta el nombre de salida."))?;
-    let mut candidate = path.to_owned();
-    for i in 1u64.. {
+    if index == 0 {
+        return Ok(path.to_owned());
+    }
+    let mut name = stem.to_owned();
+    name.push(format!(" ({index})"));
+    if let Some(ext) = path.extension() {
+        name.push(".");
+        name.push(ext);
+    }
+    Ok(path.with_file_name(name))
+}
+
+/// Crea un archivo vacío de forma exclusiva, incluso entre procesos.
+pub fn unique_path(path: &Path) -> io::Result<PathBuf> {
+    for index in 0u64.. {
+        let candidate = numbered_path(path, index)?;
         match OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -203,13 +216,20 @@ pub fn unique_path(path: &Path) -> io::Result<PathBuf> {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
         }
-        let mut name = stem.to_owned();
-        name.push(format!(" ({i})"));
-        if let Some(ext) = path.extension() {
-            name.push(".");
-            name.push(ext)
+    }
+    Err(io::Error::other("No quedan nombres disponibles."))
+}
+
+/// Publica el temporal terminado sin abrir un intervalo entre comprobar y escribir.
+/// Si otro proceso gana el nombre, reintenta con los mismos datos, sin volver a convertir.
+pub fn persist_unique(mut tmp: tempfile::NamedTempFile, path: &Path) -> io::Result<PathBuf> {
+    for index in 0u64.. {
+        let candidate = numbered_path(path, index)?;
+        match tmp.persist_noclobber(&candidate) {
+            Ok(_) => return Ok(candidate),
+            Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => tmp = e.file,
+            Err(e) => return Err(e.error),
         }
-        candidate = path.with_file_name(name);
     }
     Err(io::Error::other("No quedan nombres disponibles."))
 }
@@ -312,6 +332,31 @@ mod tests {
         assert_eq!(human_size(1024 * 100), "100 KB");
         assert_eq!(human_size(1 << 40), "1024 GB");
     }
+    #[test]
+    fn simultaneous_publications_do_not_clobber() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("tabla.csv");
+        fs::write(&path, "original").unwrap();
+        let values = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8u8)
+                .map(|id| {
+                    let path = &path;
+                    scope.spawn(move || {
+                        let tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap()).unwrap();
+                        fs::write(tmp.path(), [id]).unwrap();
+                        persist_unique(tmp, path).unwrap()
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| fs::read(h.join().unwrap()).unwrap()[0])
+                .collect::<HashSet<_>>()
+        });
+        assert_eq!(values.len(), 8);
+        assert_eq!(fs::read(path).unwrap(), b"original");
+    }
+
     #[test]
     fn concurrent_reservations() {
         let d = tempfile::tempdir().unwrap();

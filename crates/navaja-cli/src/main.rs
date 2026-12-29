@@ -1,6 +1,6 @@
 use clap::{Args, Parser, Subcommand, ValueEnum, error::ErrorKind};
 use navaja_convert::{
-    DATA_TARGETS, DOC_TARGETS, convert_data_file, convert_doc_file, describe_table, zip_create,
+    DATA_TARGETS, DOC_TARGETS, TextBatch, describe_table, zip_create,
     zip_extract,
 };
 use navaja_core::{KINDS, Kind, ext_of, human_size, kind_of, parse_pages, size_change};
@@ -1223,8 +1223,9 @@ fn run(cli: Cli) -> Result<bool> {
             }
             let mut ok = true;
             let mut jobs = Vec::with_capacity(paths.len());
+            let mut batch = TextBatch::new(&paths, reemplazar);
             for p in &paths {
-                match convert_data_file(p, &formato, salida.as_deref(), reemplazar) {
+                match batch.convert_data(p, &formato, salida.as_deref()) {
                     Ok(res) => {
                         if json {
                             jobs.push(json!({
@@ -1289,8 +1290,9 @@ fn run(cli: Cli) -> Result<bool> {
             }
             let mut ok = true;
             let mut jobs = Vec::with_capacity(paths.len());
+            let mut batch = TextBatch::new(&paths, reemplazar);
             for p in &paths {
-                match convert_doc_file(p, &formato, salida.as_deref(), reemplazar) {
+                match batch.convert_doc(p, &formato, salida.as_deref()) {
                     Ok(res) => {
                         if json {
                             jobs.push(json!({
