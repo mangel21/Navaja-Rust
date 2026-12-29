@@ -1,5 +1,6 @@
 use navaja_video::{
-    OutputFormat, Preset, ShrinkOptions, TargetLimit, ffmpeg_available, shrink_video,
+    AudioConvertOptions, OutputFormat, Preset, ShrinkOptions, TargetLimit, convert_audio_file,
+    ffmpeg_available, shrink_video,
 };
 use std::process::Command;
 
@@ -50,6 +51,19 @@ fn real_ffmpeg_shrink_mp4_and_gif() {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("sintetico.mp4");
     generate_synthetic_clip(&src, "libx264");
+
+    let audio_dir = dir.path().join("audio");
+    let audio = convert_audio_file(
+        &src,
+        "flac",
+        &AudioConvertOptions {
+            output_dir: Some(audio_dir.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(audio.output, audio_dir.join("sintetico.flac"));
+    assert!(std::fs::read(audio.output).unwrap().starts_with(b"fLaC"));
 
     // 1. Remux rápido: el clip sintético (< 1 MB) cabe de sobra en Discord (20 MB).
     let remux_opts = ShrinkOptions {

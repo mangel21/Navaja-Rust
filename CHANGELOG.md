@@ -2,6 +2,20 @@
 
 Todos los hitos verificados del repositorio **`mangel21/Navaja-Rust`** (Windows x86-64, compilación pura con Cargo sin Python, Node ni DLLs externas).
 
+## v1.1.0 — Compatibilidad cotidiana, edición mínima, CLI 10/10 para agentes y cero fricción
+- **Compatibilidad esencial de archivos:**
+  - **HEIC / HEIF / AVIF** en `navaja-image` vía **Windows Imaging Component (WIC)** nativo (0 DLLs externas, con aviso claro si falta la extensión de sistema) + servicio PNG cacheado en `navaja-media` para el visor.
+  - **Hojas de cálculo `.xlsx` / `.xls` / `.ods`** en `navaja-convert` (`calamine` + `rust_xlsxwriter`, 100 % Rust puro, escritura atómica con encabezados en negrita) y descripción en `info`.
+  - **Conversión y extracción básica de audio** (`mp3`, `m4a`, `wav`, `flac`, `ogg`, `opus`) en `navaja-video`, CLI (`navaja audio`) y vista Convertir (válido también para extraer audio de vídeos con `ffmpeg` opcional).
+- **Edición cotidiana mínima:**
+  - **Imágenes:** giro horario (90°/180°/270°), volteo horizontal/vertical y recorte rectangular (`CropRect` / `Transform`) en `navaja-image`, CLI (`--rotar`, `--voltear-h`, `--voltear-v`, `--recortar`) y visor de fotos («Guardar copia»).
+  - **PDF sencillo:** firma visual RGBA con transparencia (`/SMask`, respetando `/CropBox` y `/Rotate`, envolviendo contenido previo en `q…Q`) y copia/extracción de texto por rango con límite de caracteres Unicode (`pdf_extract_text_pages`).
+- **CLI 10/10 para agentes de IA (`navaja.exe` + `skills/navaja/SKILL.md`):**
+  - Protección OneDrive `CLOUD_ONLY` en `expand()` (con opt-in `--incluir-nube`), lectura de listas largas por `--stdin`, `renombrar-lote` (`batch-rename`) atómico con `--simular`, `pdf texto` (`pdf text`), `pdf firmar` (`pdf sign`), paginación en `ls` (`--limite`, `--offset`, `--solo-local`), filtros en `buscar` (`--ext`, `--min-kb`, `--max-kb`, `--dias`, `--solo-local`), alias en inglés para todos los subcomandos/flags y errores JSON consistentes también en código 2 (`clap`).
+- **Adopción sin fricción:**
+  - Instalador `scripts/instalar.ps1` compatible con **Windows PowerShell 5.1** + lanzador doble clic `scripts/instalar.cmd` (sin exigir `pwsh` ni cambiar `ExecutionPolicy`, cierra procesos activos y limpia solo archivos de Navaja al desinstalar), incluido en el ZIP de CI/Release.
+  - Manifiestos listos para **Winget** (`packaging/winget/`) y **Scoop** (`packaging/scoop/navaja.json`), integración con Windows desde la vista **Sistema** y selector de idioma **Español / English** en vivo.
+
 ## v1.0.0 — Entrega portable cero fricción y cierre
 - **Instalador portable sin administrador (`scripts/instalar.ps1`):** instala `navaja.exe` y `navaja-desktop.exe` en `%LOCALAPPDATA%\Programs\Navaja-Rust`, añade la CLI al `PATH`, crea accesos directos y permite activar menú contextual «Abrir con Navaja (Rust)» e Inicio rápido (`--precargar`), más `-Desinstalar` limpio.
 - **CI y Releases portables automáticas (`.github/workflows/ci-release.yml`):** pruebas, `--smoke` y empaquetado `.zip` portable en Windows al publicar una etiqueta `v*`.

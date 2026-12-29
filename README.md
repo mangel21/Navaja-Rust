@@ -7,26 +7,36 @@ Consulta [ARCHITECTURE.md](ARCHITECTURE.md) para el diseño completo, [CHANGELOG
 ## Empezar a usar en 1 minuto (sin instalar Python, Node ni programas externos)
 
 1. **Opción más rápida (portable):** descarga `Navaja-Rust-win64-portable.zip` desde [Releases](https://github.com/mangel21/Navaja-Rust/releases), descomprímelo donde quieras y abre `navaja-desktop.exe`.
-2. **Instalar en tu cuenta de Windows (sin permisos de administrador):**
-   ```powershell
-   pwsh -File scripts\instalar.ps1 -Escritorio -MenuContextual -InicioRapido
-   ```
-   - Instala `navaja.exe` y `navaja-desktop.exe` en `%LOCALAPPDATA%\Programs\Navaja-Rust`, añade la CLI al `PATH` del usuario, crea accesos directos, registra «Abrir con Navaja (Rust)» en el menú contextual y (opcionalmente) activa `--precargar` en bandeja.
-   - Usa `-SoloCarpeta -Destino <ruta>` para una copia portátil sin tocar el `PATH` ni el Menú Inicio, o `-Desinstalar` para retirarlo limpiamente.
+2. **Instalar en tu cuenta de Windows (sin permisos de administrador ni `pwsh`):**
+   - Doble clic en `scripts\instalar.cmd`, o desde consola normal:
+     ```powershell
+     scripts\instalar.cmd -Escritorio -MenuContextual -InicioRapido
+     ```
+   - Funciona con el **Windows PowerShell 5.1** de serie (y con PowerShell 7). Instala `navaja.exe` y `navaja-desktop.exe` en `%LOCALAPPDATA%\Programs\Navaja-Rust`, añade la CLI al `PATH` del usuario, crea accesos directos, registra «Abrir con Navaja (Rust)» en el menú contextual y opcionalmente activa `--precargar` en bandeja. También puedes activar o quitar esa integración desde la vista **Sistema** de la propia app.
+   - Usa `-SoloCarpeta -Destino <ruta>` para una copia portátil, `-Idioma en` para inglés, o `-Desinstalar` para retirarlo limpiamente.
+   - Manifiestos preparados para **Winget** (`packaging/winget/`) y **Scoop** (`packaging/scoop/navaja.json`).
 
 ### Qué funciona 100 % sin dependencias externas (solo Windows 10/11)
 
-| Función | Navaja-Rust v1.0 |
+| Función | Navaja-Rust v1.1 |
 |---|---|
-| Explorador Win32 `FindFirstFileExW`, pestañas, búsqueda paralela, `Ctrl+P`, `F1`, `F2` lote atómico, `Ctrl+Z`, arrastre `DoDragDrop`, iconos reales `.exe`/`.lnk` | 100 % nativo |
-| Visor de fotos nivel Zeiger (EXIF, zoom 128×/rejilla, cuentagotas `#RRGGBB`, vecinos sin descargar OneDrive `CLOUD_ONLY`, Papelera) | 100 % nativo |
+| Explorador Win32 `FindFirstFileExW`, pestañas, búsqueda paralela con filtros, `Ctrl+P`, `F1`, `F2` lote atómico, `Ctrl+Z`, arrastre `DoDragDrop`, iconos reales `.exe`/`.lnk` | 100 % nativo |
+| Visor de fotos nivel Zeiger (EXIF, zoom 128×/rejilla, cuentagotas `#RRGGBB`, rotación `R`, volteo, **recorte** y «Guardar copia», vecinos sin descargar OneDrive `CLOUD_ONLY`, Papelera) | 100 % nativo |
 | Reproductor de audio estilo Untitled (MP3/WAV/M4A/AAC/FLAC/OGG, vinilo, forma de onda real, cola de carpeta, pausa mutua) | 100 % nativo |
 | Reproductor de vídeo H.264 + controles + *seek* + fotograma a fotograma | 100 % nativo (MF + WV2) |
-| Lector y editor de PDF (renderizado de páginas, tema claro/oscuro, zoom, búsqueda `Ctrl+F`, unir/extraer/rotar) | 100 % nativo (`hayro` + `lopdf`) |
-| Conversión de imágenes en lote paralelo | 100 % nativo SIMD (9 formatos) |
-| Conversión de datos y documentos (`CSV ⇄ JSON ⇄ TSV ⇄ Markdown ⇄ HTML`) y `ZIP` (anti *zip-slip*) | 100 % nativo (`navaja-convert`) |
-| CLI para agentes de IA (`mapa`, `duplicados`, `mover --simular`, `papelera`, `datos`, `doc`, `zip`, `--json`) | 100 % nativo |
-| *Opcional (solo si está en `PATH`):* HEVC sin extensión de Microsoft Store y recodificación/compresión de vídeo (`encoger` MP4/WebM/GIF) | Usa `ffmpeg` (NVENC/QSV/AMF/CPU) si está presente |
+| Lector y editor de PDF (renderizado de páginas, tema claro/oscuro, zoom, búsqueda `Ctrl+F`, **copiar texto**, **firma visual**, unir/extraer/rotar) | 100 % nativo (`hayro` + `lopdf`) |
+| Conversión y edición de imágenes en lote paralelo (9 formatos + lectura **HEIC/HEIF/AVIF** vía Windows WIC) | 100 % nativo SIMD + WIC |
+| Conversión de datos y documentos (`CSV ⇄ JSON ⇄ TSV ⇄ Markdown ⇄ HTML ⇄ XLSX/ODS`) y `ZIP` (anti *zip-slip*) | 100 % nativo (`navaja-convert`) |
+| Interfaz bilingüe **Español / English** e integración con Windows desde Ajustes/Sistema | 100 % nativo |
+| CLI para agentes de IA (`mapa`, `duplicados`, `ls` paginado, `buscar` con filtros, `renombrar-lote --simular`, `mover`, `papelera`, `pdf texto/firmar`, `--stdin`, alias EN, `--json`) | 100 % nativo |
+| *Opcional (solo si está en `PATH`):* HEVC sin extensión de Microsoft Store, compresión de vídeo (`encoger` MP4/WebM/GIF) y conversión/extracción de **audio** (`mp3/m4a/wav/flac/ogg/opus`) | Usa `ffmpeg` (NVENC/QSV/AMF/CPU) si está presente |
+
+## Novedades en v1.1.0 (compatibilidad cotidiana, edición mínima, CLI 10/10 para agentes y cero fricción)
+
+- **Compatibilidad esencial:** lectura **HEIC/HEIF/AVIF** en Windows vía WIC nativo (sin DLLs externas) con vista previa cacheada en el visor; lectura/escritura pura en Rust de **`.xlsx` / `.xls` / `.ods`** (`calamine` + `rust_xlsxwriter`); y conversión/extracción de **audio** (`mp3`, `m4a`, `wav`, `flac`, `ogg`, `opus`) en CLI y Convertir.
+- **Edición cotidiana mínima:** girar (90°/180°/270°), voltear y recortar fotos desde CLI o visor («Guardar copia»); **firma visual** en PDF (dibujada o desde PNG, respetando `/CropBox` y `/Rotate`) y copia/extracción de texto en el lector PDF.
+- **CLI 10/10 para agentes:** protección OneDrive `CLOUD_ONLY` en `expand()`, `--stdin` para listas largas, `renombrar-lote` (`batch-rename --dry-run`), `pdf texto` (`--max-chars`), `pdf firmar`, paginación en `ls`, filtros (`--ext`, `--min-kb`, `--max-kb`, `--dias`, `--solo-local`) en `buscar`, alias en inglés en todos los comandos/flags y errores JSON consistentes (código 2 incluido).
+- **Cero fricción e internacionalización:** `scripts/instalar.cmd` + `instalar.ps1` compatible con PowerShell 5.1, manifiestos **Winget** y **Scoop**, integración con Windows desde la vista **Sistema** y cambio de idioma **Español / English** en vivo.
 
 ## Novedades en v1.0.0 (entrega portable cero fricción, CI/Release y compilación compacta)
 

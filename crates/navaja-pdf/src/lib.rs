@@ -2,10 +2,10 @@ use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::Pdf;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings, render};
-use lopdf::{Dictionary, Document, Object, ObjectId};
+use lopdf::{Dictionary, Document, Object, ObjectId, Stream, content::Content};
 use navaja_core::parse_pages;
 use navaja_fs::is_cloud_only;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     fs,
@@ -191,6 +191,69 @@ pub fn pdf_extract_text(path: &Path, page_1based: u32) -> io::Result<String> {
     }
     let text = doc.extract_text(&[page_1based]).unwrap_or_default();
     Ok(normalize_extracted_text(&text))
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct PdfPageText {
+    pub page: u32,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct PdfTextResult {
+    pub path: String,
+    pub total_pages: usize,
+    pub extracted_pages: usize,
+    pub truncated: bool,
+    pub pages: Vec<PdfPageText>,
+}
+
+/// Extrae el texto de las páginas de `pages_spec` (`"1-3, 5"`; vacío = todas) abriendo el PDF una
+/// sola vez. `max_chars` limita el total de caracteres Unicode: al superarlo se recorta la página
+/// en curso, se omiten las siguientes y `truncated` queda en `true`.
+pub fn pdf_extract_text_pages(
+    path: &Path,
+    pages_spec: &str,
+    max_chars: Option<usize>,
+) -> io::Result<PdfTextResult> {
+    ensure_local_pdf(path)?;
+    let doc = Document::load(path)
+        .map_err(|e| io::Error::other(format!("No se pudo leer el PDF «{}»: {e}", path.display())))?;
+    if doc.is_encrypted() {
+        return Err(io::Error::other(format!(
+            "«{}» está cifrado y no se puede leer su texto.",
+            path.display()
+        )));
+    }
+    let page_numbers: Vec<u32> = doc.get_pages().into_keys().collect();
+    let selected = parse_pages(pages_spec, page_numbers.len()).map_err(io::Error::other)?;
+
+    let mut remaining = max_chars.unwrap_or(usize::MAX);
+    let mut truncated = false;
+    let mut pages = Vec::with_capacity(selected.len());
+    for idx in selected {
+        let page = page_numbers[idx];
+        let raw = doc.extract_text(&[page]).unwrap_or_default();
+        let mut text = normalize_extracted_text(&raw);
+        if let Some((cut, _)) = text.char_indices().nth(remaining) {
+            text.truncate(cut);
+            truncated = true;
+            if !text.is_empty() {
+                pages.push(PdfPageText { page, text });
+            }
+            break;
+        }
+        remaining -= text.chars().count();
+        pages.push(PdfPageText { page, text });
+    }
+
+    Ok(PdfTextResult {
+        path: path.to_string_lossy().into_owned(),
+        total_pages: page_numbers.len(),
+        extracted_pages: pages.len(),
+        truncated,
+        pages,
+    })
 }
 
 /// Busca texto sin distinguir mayúsculas/minúsculas en todas las páginas del PDF.
@@ -600,6 +663,241 @@ pub fn pdf_rotate(
     })
 }
 
+/// Zona de la firma en coordenadas normalizadas `0.0..=1.0` sobre la página tal como se ve en
+/// pantalla (ya girada por `/Rotate`), con origen arriba a la izquierda.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct PdfSignatureRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl PdfSignatureRect {
+    fn is_valid(&self) -> bool {
+        // Margen para el redondeo de `x + width` en f32 al tocar el borde.
+        const MAX: f32 = 1.0 + 1e-4;
+        [self.x, self.y, self.width, self.height]
+            .iter()
+            .all(|v| v.is_finite())
+            && self.x >= 0.0
+            && self.y >= 0.0
+            && self.width > 0.0
+            && self.height > 0.0
+            && self.x + self.width <= MAX
+            && self.y + self.height <= MAX
+    }
+}
+
+fn page_box(doc: &Document, page: &Dictionary, key: &[u8]) -> Option<[f32; 4]> {
+    let arr = page.get_deref(key, doc).ok()?.as_array().ok()?;
+    let mut v = [0.0f32; 4];
+    for (slot, obj) in v.iter_mut().zip(arr.get(..4)?) {
+        *slot = doc.dereference(obj).ok()?.1.as_float().ok()?;
+    }
+    Some([
+        v[0].min(v[2]),
+        v[1].min(v[3]),
+        v[0].max(v[2]),
+        v[1].max(v[3]),
+    ])
+}
+
+/// Matriz `cm` que coloca el cuadrado unidad de una imagen en `rect`, derecha respecto a la
+/// pantalla. El área visible es `/CropBox` ∩ `/MediaBox`, igual que en el renderizado de `hayro`.
+fn signature_matrix(
+    doc: &Document,
+    page: &Dictionary,
+    rect: PdfSignatureRect,
+) -> io::Result<[f32; 6]> {
+    let media = page_box(doc, page, b"MediaBox").unwrap_or([0.0, 0.0, 595.0, 842.0]);
+    let crop = page_box(doc, page, b"CropBox").unwrap_or(media);
+    let (x0, y0) = (media[0].max(crop[0]), media[1].max(crop[1]));
+    let (w, h) = (media[2].min(crop[2]) - x0, media[3].min(crop[3]) - y0);
+    if !(w > 0.0 && h > 0.0) {
+        return Err(io::Error::other("La página no tiene un área visible válida."));
+    }
+    let rotate = page
+        .get_deref(b"Rotate", doc)
+        .and_then(Object::as_float)
+        .map_or(0, |r| (r as i64).rem_euclid(360));
+
+    // Punto normalizado de pantalla (u →, v ↓) a espacio de usuario PDF (origen abajo-izquierda).
+    let to_pdf = |u: f32, v: f32| {
+        let (px, py) = match rotate {
+            90 => (v, u),
+            180 => (1.0 - u, v),
+            270 => (1.0 - v, 1.0 - u),
+            _ => (u, 1.0 - v),
+        };
+        (x0 + px * w, y0 + py * h)
+    };
+    let origin = to_pdf(rect.x, rect.y + rect.height);
+    let right = to_pdf(rect.x + rect.width, rect.y + rect.height);
+    let top = to_pdf(rect.x, rect.y);
+    Ok([
+        right.0 - origin.0,
+        right.1 - origin.1,
+        top.0 - origin.0,
+        top.1 - origin.1,
+        origin.0,
+        origin.1,
+    ])
+}
+
+/// Cuántos `q` hay que anteponer y cuántos `Q` añadir para que lo dibujado tras el contenido
+/// original parta del estado gráfico inicial, aunque ese contenido deje `q`/`Q` descompensados.
+fn graphics_state_guards(doc: &Document, page_id: ObjectId) -> (usize, usize) {
+    let (mut depth, mut lowest) = (0i64, 0i64);
+    if let Ok(bytes) =
+        doc.get_page_content_with_limit(page_id, lopdf::DEFAULT_MAX_DECOMPRESSED_SIZE)
+        && let Ok(content) = Content::decode(&bytes)
+    {
+        for op in &content.operations {
+            match op.operator.as_str() {
+                "q" => depth += 1,
+                "Q" => depth -= 1,
+                _ => {}
+            }
+            lowest = lowest.min(depth);
+        }
+    }
+    let opens = 1 - lowest;
+    (opens as usize, (opens + depth) as usize)
+}
+
+/// Estampa una imagen RGBA (alfa sin premultiplicar) como firma visible en una página y guarda el
+/// resultado en `out_path`, que no puede ser el PDF de origen. Es una firma gráfica, no un
+/// certificado digital; al reescribir el PDF, las firmas criptográficas previas dejan de validar.
+pub fn pdf_add_signature_rgba(
+    path: &Path,
+    page_1based: u32,
+    rgba: &[u8],
+    img_width: u32,
+    img_height: u32,
+    rect: PdfSignatureRect,
+    out_path: &Path,
+) -> io::Result<PdfOpResult> {
+    let invalid = |msg: &str| io::Error::new(io::ErrorKind::InvalidInput, msg.to_owned());
+    ensure_local_pdf(path)?;
+    let same_file = path == out_path
+        || matches!((path.canonicalize(), out_path.canonicalize()), (Ok(a), Ok(b)) if a == b);
+    if same_file {
+        return Err(invalid("El PDF firmado debe guardarse en un archivo distinto del original."));
+    }
+    let expected_len = (img_width as usize)
+        .checked_mul(img_height as usize)
+        .and_then(|px| px.checked_mul(4));
+    if img_width == 0 || img_height == 0 || expected_len != Some(rgba.len()) {
+        return Err(invalid("La imagen de la firma no coincide con sus dimensiones RGBA."));
+    }
+    if !rect.is_valid() {
+        return Err(invalid(
+            "La zona de la firma debe tener área y caber en la página (coordenadas de 0 a 1).",
+        ));
+    }
+
+    let start = Instant::now();
+    let mut doc = Document::load(path)
+        .map_err(|e| io::Error::other(format!("No se pudo abrir «{}»: {e}", path.display())))?;
+    if doc.is_encrypted() {
+        return Err(io::Error::other(format!(
+            "«{}» está cifrado y no se puede firmar.",
+            path.display()
+        )));
+    }
+    let page_map = doc.get_pages();
+    let total_pages = page_map.len();
+    let page_id = *page_map.get(&page_1based).ok_or_else(|| {
+        invalid(&format!(
+            "La página {page_1based} no existe: el PDF tiene {total_pages} página(s)."
+        ))
+    })?;
+    materialize_inherited_page_attrs(&mut doc);
+
+    let page = doc.get_dictionary(page_id).map_err(io::Error::other)?;
+    let [a, b, c, d, e, f] = signature_matrix(&doc, page, rect)?;
+    // Copias propias de la página: el original puede compartirse con otras páginas.
+    let mut resources = page
+        .get_deref(b"Resources", &doc)
+        .and_then(Object::as_dict)
+        .cloned()
+        .unwrap_or_default();
+    let mut xobjects = resources
+        .get_deref(b"XObject", &doc)
+        .and_then(Object::as_dict)
+        .cloned()
+        .unwrap_or_default();
+    let original_contents = match page.get(b"Contents") {
+        Ok(Object::Array(items)) => items.clone(),
+        Ok(Object::Reference(id)) => match doc.get_object(*id) {
+            Ok(Object::Array(items)) => items.clone(),
+            _ => vec![Object::Reference(*id)],
+        },
+        _ => Vec::new(),
+    };
+    let (opens, closes) = graphics_state_guards(&doc, page_id);
+
+    let mut rgb = Vec::with_capacity(rgba.len() / 4 * 3);
+    let mut alpha = Vec::with_capacity(rgba.len() / 4);
+    for px in rgba.chunks_exact(4) {
+        rgb.extend_from_slice(&px[..3]);
+        alpha.push(px[3]);
+    }
+    let image_stream = |color_space: &str, data: Vec<u8>| {
+        Stream::new(
+            Dictionary::from_iter(vec![
+                ("Type", Object::from("XObject")),
+                ("Subtype", Object::from("Image")),
+                ("Width", Object::from(img_width)),
+                ("Height", Object::from(img_height)),
+                ("ColorSpace", Object::from(color_space)),
+                ("BitsPerComponent", Object::from(8)),
+            ]),
+            data,
+        )
+    };
+    let mut smask = image_stream("DeviceGray", alpha);
+    smask.compress().map_err(io::Error::other)?;
+    let mut image = image_stream("DeviceRGB", rgb);
+    image.compress().map_err(io::Error::other)?;
+    image.dict.set("SMask", doc.add_object(smask));
+    let image_id = doc.add_object(image);
+
+    let name = (1u32..)
+        .map(|n| format!("NavajaSig{n}"))
+        .find(|name| !xobjects.has(name.as_bytes()))
+        .expect("siempre queda un nombre libre");
+    xobjects.set(name.as_str(), image_id);
+    resources.set("XObject", xobjects);
+
+    let prefix = "q\n".repeat(opens);
+    let suffix = format!(
+        "\n{}q {a:.4} {b:.4} {c:.4} {d:.4} {e:.4} {f:.4} cm /{name} Do Q\n",
+        "Q\n".repeat(closes)
+    );
+    let mut contents = Vec::with_capacity(original_contents.len() + 2);
+    contents.push(doc.add_object(Stream::new(Dictionary::new(), prefix.into_bytes())).into());
+    contents.extend(original_contents);
+    contents.push(doc.add_object(Stream::new(Dictionary::new(), suffix.into_bytes())).into());
+
+    let page = doc.get_dictionary_mut(page_id).map_err(io::Error::other)?;
+    page.set("Resources", resources);
+    page.set("Contents", contents);
+    // `/SMask` existe desde PDF 1.4.
+    if doc.version.as_str() < "1.4" {
+        doc.version = "1.4".into();
+    }
+
+    let bytes = save_pdf_atomic(&mut doc, out_path)?;
+    Ok(PdfOpResult {
+        output: out_path.to_owned(),
+        pages: total_pages,
+        bytes,
+        elapsed_ms: start.elapsed().as_millis() as u64,
+    })
+}
+
 /// Utilidad pública para pruebas y smoke: crea un PDF sintético válido de `page_count` páginas.
 pub fn create_synthetic_pdf(
     path: &Path,
@@ -607,7 +905,6 @@ pub fn create_synthetic_pdf(
     title: Option<&str>,
     author: Option<&str>,
 ) -> io::Result<()> {
-    use lopdf::Stream;
     let mut doc = Document::with_version("1.5");
     let pages_id = doc.new_object_id();
     let font_id = doc.add_object(Dictionary::from_iter(vec![

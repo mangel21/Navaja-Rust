@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.6.0.schema.json
+
+PackageIdentifier: mangel21.Navaja
+PackageVersion: 1.1.0
+PackageLocale: es-ES
+Publisher: mangel21
+PublisherUrl: https://github.com/mangel21
+PublisherSupportUrl: https://github.com/mangel21/Navaja-Rust/issues
+PackageName: Navaja
+PackageUrl: https://github.com/mangel21/Navaja-Rust
+License: MIT
+LicenseUrl: https://github.com/mangel21/Navaja-Rust/blob/main/LICENSE
+Copyright: Copyright (c) 2026 mangel21
+ShortDescription: Explorador, visor y conversor local de archivos nativo para Windows, con CLI para agentes de IA.
+Description: |-
+  Navaja es una aplicación nativa en Rust para Windows que explora, muestra y convierte archivos en local.
+  Incluye un explorador rápido, visores de imágenes, PDF, audio y vídeo, conversión de imágenes en lote, unir, extraer y rotar PDF, y una línea de comandos con salida JSON para agentes de IA.
+Tags:
+- cli
+- conversor
+- explorador-de-archivos
+- pdf
+- rust
+- visor-de-imagenes
+ReleaseNotesUrl: https://github.com/mangel21/Navaja-Rust/releases/tag/v1.1.0
+ManifestType: locale
+ManifestVersion: 1.6.0

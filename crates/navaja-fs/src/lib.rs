@@ -66,6 +66,81 @@ pub fn flags_of(attrs: u32, dir: bool) -> u8 {
     flags
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct SearchFilter {
+    /// Extensiones permitidas en minúscula sin punto (vacío = cualquiera).
+    pub exts: Vec<String>,
+    pub min_bytes: Option<u64>,
+    pub max_bytes: Option<u64>,
+    /// Timestamp Unix mínimo en segundos (inclusive).
+    pub modified_after: Option<i64>,
+    /// Omite archivos OneDrive solo-nube (`F_CLOUD`).
+    pub only_local: bool,
+    /// Devuelve únicamente archivos (nunca carpetas).
+    pub only_files: bool,
+}
+
+impl SearchFilter {
+    pub fn normalized(mut self) -> Self {
+        self.exts = self
+            .exts
+            .into_iter()
+            .map(|e| e.trim().trim_start_matches('.').to_ascii_lowercase())
+            .filter(|e| !e.is_empty())
+            .collect();
+        if !self.exts.is_empty()
+            || self.min_bytes.is_some()
+            || self.max_bytes.is_some()
+            || self.only_local
+        {
+            self.only_files = true;
+        }
+        self
+    }
+
+    pub fn matches_meta(&self, name: &str, is_dir: bool, flags: u8, size: u64, modified: i64) -> bool {
+        if is_dir && self.only_files {
+            return false;
+        }
+        if self.only_local && (flags & F_CLOUD) != 0 {
+            return false;
+        }
+        if !self.exts.is_empty() {
+            let ext = name
+                .rsplit_once('.')
+                .map(|(_, e)| e.to_ascii_lowercase())
+                .unwrap_or_default();
+            if !self.exts.iter().any(|allowed| allowed == &ext) {
+                return false;
+            }
+        }
+        if let Some(min) = self.min_bytes
+            && size < min
+        {
+            return false;
+        }
+        if let Some(max) = self.max_bytes
+            && size > max
+        {
+            return false;
+        }
+        if let Some(after) = self.modified_after
+            && modified < after
+        {
+            return false;
+        }
+        true
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchHit {
+    pub path: PathBuf,
+    pub size: u64,
+    pub modified: i64,
+    pub flags: u8,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Entry(pub String, pub u8, pub u64, pub i64);
 
@@ -351,6 +426,156 @@ mod win {
 
         let mut result = hits.into_inner().unwrap();
         result.sort_unstable();
+        Ok(result)
+    }
+
+    pub fn search_dir_filtered_win(
+        root: &Path,
+        terms: &[super::Term],
+        all_ascii_terms: bool,
+        limit: usize,
+        filter: &super::SearchFilter,
+    ) -> io::Result<Vec<super::SearchHit>> {
+        let _ = open_find(root)?;
+        let hits = Mutex::new(Vec::new());
+        let count = AtomicUsize::new(0);
+
+        fn visit_dir<'s>(
+            scope: &rayon::Scope<'s>,
+            dir: PathBuf,
+            terms: &'s [super::Term],
+            all_ascii_terms: bool,
+            limit: usize,
+            filter: &'s super::SearchFilter,
+            count: &'s AtomicUsize,
+            hits: &'s Mutex<Vec<super::SearchHit>>,
+        ) {
+            if count.load(Relaxed) >= limit {
+                return;
+            }
+            let Ok(Some((handle, mut data))) = open_find(&dir) else {
+                return;
+            };
+            let mut local_hits: Vec<super::SearchHit> = Vec::new();
+            let mut subdirs: Vec<PathBuf> = Vec::new();
+            let mut ascii_buf = [0u8; 260];
+
+            loop {
+                if count.load(Relaxed) >= limit {
+                    break;
+                }
+                let raw = c_filename_slice(&data.cFileName);
+                if !is_dot_or_dotdot(raw) {
+                    let attrs = data.dwFileAttributes;
+                    let is_dir = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+                    let is_reparse = (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+
+                    let mut is_ascii = raw.len() <= ascii_buf.len();
+                    if is_ascii {
+                        for (idx, &ch) in raw.iter().enumerate() {
+                            if ch >= 0x80 {
+                                is_ascii = false;
+                                break;
+                            }
+                            ascii_buf[idx] = (ch as u8).to_ascii_lowercase();
+                        }
+                    }
+
+                    let mut skip = false;
+                    let name_matched = if is_ascii {
+                        // SAFETY: ascii_buf[..raw.len()] contiene solo ASCII minúscula.
+                        let lower =
+                            unsafe { std::str::from_utf8_unchecked(&ascii_buf[..raw.len()]) };
+                        if is_dir && SKIP_DIRS.contains(&lower) {
+                            skip = true;
+                            false
+                        } else if terms.is_empty() {
+                            true
+                        } else if all_ascii_terms {
+                            terms.iter().all(|t| t.matches_ascii(&ascii_buf[..raw.len()]))
+                        } else {
+                            terms.iter().all(|t| t.matches(lower))
+                        }
+                    } else {
+                        let owned = String::from_utf16_lossy(raw);
+                        let folded = super::fold(&owned);
+                        if is_dir && SKIP_DIRS.contains(&folded.as_str()) {
+                            skip = true;
+                            false
+                        } else if terms.is_empty() {
+                            true
+                        } else {
+                            terms.iter().all(|t| t.matches(&folded))
+                        }
+                    };
+
+                    if !skip {
+                        if name_matched {
+                            let flags = flags_of(attrs, is_dir);
+                            let size = if is_dir {
+                                0
+                            } else {
+                                ((data.nFileSizeHigh as u64) << 32) | (data.nFileSizeLow as u64)
+                            };
+                            let modified = filetime_to_unix(
+                                data.ftLastWriteTime.dwHighDateTime,
+                                data.ftLastWriteTime.dwLowDateTime,
+                            );
+                            let name = utf16_to_string_fast(raw);
+                            if filter.matches_meta(&name, is_dir, flags, size, modified)
+                                && count.fetch_add(1, Relaxed) < limit
+                            {
+                                local_hits.push(super::SearchHit {
+                                    path: dir.join(&name),
+                                    size,
+                                    modified,
+                                    flags,
+                                });
+                            }
+                        }
+                        if is_dir && !is_reparse && count.load(Relaxed) < limit {
+                            subdirs.push(dir.join(utf16_to_string_fast(raw)));
+                        }
+                    }
+                }
+                if unsafe { FindNextFileW(handle.0, &mut data) } == 0 {
+                    break;
+                }
+            }
+            drop(handle);
+
+            if !local_hits.is_empty() {
+                hits.lock().unwrap().extend(local_hits);
+            }
+            if subdirs.is_empty() || count.load(Relaxed) >= limit {
+                return;
+            }
+            let last = subdirs.pop();
+            for sub in subdirs {
+                scope.spawn(move |s| {
+                    visit_dir(s, sub, terms, all_ascii_terms, limit, filter, count, hits);
+                });
+            }
+            if let Some(sub) = last {
+                visit_dir(scope, sub, terms, all_ascii_terms, limit, filter, count, hits);
+            }
+        }
+
+        rayon::scope(|s| {
+            visit_dir(
+                s,
+                root.to_owned(),
+                terms,
+                all_ascii_terms,
+                limit,
+                filter,
+                &count,
+                &hits,
+            );
+        });
+
+        let mut result = hits.into_inner().unwrap();
+        result.sort_unstable_by(|a, b| a.path.cmp(&b.path));
         Ok(result)
     }
 
@@ -971,6 +1196,95 @@ pub fn search_dir(root: &Path, pattern: &str, limit: usize) -> io::Result<Vec<Pa
     }
 }
 
+/// Búsqueda recursiva paralela con filtros de extensión, tamaño, fecha y OneDrive local en un solo pase.
+pub fn search_dir_filtered(
+    root: &Path,
+    pattern: &str,
+    limit: usize,
+    filter: SearchFilter,
+) -> io::Result<Vec<SearchHit>> {
+    let filter = filter.normalized();
+    let folded = fold(pattern);
+    let terms: Vec<_> = folded
+        .split_whitespace()
+        .filter(|t| *t != "*")
+        .map(Term::from_token)
+        .collect();
+    let all_ascii_terms = terms.iter().all(Term::is_ascii);
+
+    #[cfg(windows)]
+    {
+        win::search_dir_filtered_win(root, &terms, all_ascii_terms, limit, &filter)
+    }
+
+    #[cfg(not(windows))]
+    {
+        use std::time::UNIX_EPOCH;
+        let _ = all_ascii_terms;
+        let hits = Mutex::new(Vec::new());
+        let count = AtomicUsize::new(0);
+        let mut dirs = vec![root.to_owned()];
+        while !dirs.is_empty() && count.load(Relaxed) < limit {
+            dirs = dirs
+                .into_par_iter()
+                .try_fold(Vec::new, |mut children, dir| -> io::Result<_> {
+                    if count.load(Relaxed) < limit {
+                        for entry in fs::read_dir(dir)? {
+                            if count.load(Relaxed) >= limit {
+                                break;
+                            }
+                            let entry = entry?;
+                            let m = entry.metadata()?;
+                            let is_dir = m.is_dir();
+                            let raw_name = entry.file_name().to_string_lossy().into_owned();
+                            let name_folded = fold(&raw_name);
+                            if is_dir && SKIP_DIRS.contains(&name_folded.as_str()) {
+                                continue;
+                            }
+                            let name_ok =
+                                terms.is_empty() || terms.iter().all(|t| t.matches(&name_folded));
+                            if name_ok {
+                                let size = if is_dir { 0 } else { m.len() };
+                                let modified = m
+                                    .modified()
+                                    .ok()
+                                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                                    .map(|d| d.as_secs() as i64)
+                                    .unwrap_or(0);
+                                let flags = flags_of(
+                                    u32::from(m.permissions().readonly())
+                                        | if m.is_symlink() { 0x400 } else { 0 },
+                                    is_dir,
+                                );
+                                if filter.matches_meta(&raw_name, is_dir, flags, size, modified)
+                                    && count.fetch_add(1, Relaxed) < limit
+                                {
+                                    hits.lock().unwrap().push(SearchHit {
+                                        path: entry.path(),
+                                        size,
+                                        modified,
+                                        flags,
+                                    });
+                                }
+                            }
+                            if is_dir && !m.is_symlink() {
+                                children.push(entry.path());
+                            }
+                        }
+                    }
+                    Ok(children)
+                })
+                .try_reduce(Vec::new, |mut a, b| {
+                    a.extend(b);
+                    Ok(a)
+                })?;
+        }
+        let mut result = hits.into_inner().unwrap();
+        result.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        Ok(result)
+    }
+}
+
 pub fn folder_size(root: &Path) -> io::Result<u64> {
     #[cfg(windows)]
     {
@@ -1307,5 +1621,45 @@ mod tests {
         assert_ne!(flags_of(0x0040_0000, false) & F_CLOUD, 0);
         assert_ne!(flags_of(0x0004_0000, false) & F_CLOUD, 0);
         assert_ne!(flags_of(0x0000_1000, false) & F_CLOUD, 0);
+    }
+
+    #[test]
+    fn filtered_search_exts_and_size() {
+        let d = tempfile::tempdir().unwrap();
+        let sub = d.path().join("sub");
+        fs::create_dir(&sub).unwrap();
+        fs::write(d.path().join("peque.pdf"), vec![b'a'; 100]).unwrap();
+        fs::write(sub.join("grande.PDF"), vec![b'b'; 5000]).unwrap();
+        fs::write(sub.join("nota.txt"), vec![b'c'; 4000]).unwrap();
+
+        let only_pdf = search_dir_filtered(
+            d.path(),
+            "*",
+            100,
+            SearchFilter {
+                exts: vec![".pdf".into()],
+                min_bytes: Some(1000),
+                only_local: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(only_pdf.len(), 1);
+        assert!(only_pdf[0].path.ends_with("grande.PDF"));
+        assert_eq!(only_pdf[0].size, 5000);
+
+        let small = search_dir_filtered(
+            d.path(),
+            "",
+            100,
+            SearchFilter {
+                max_bytes: Some(500),
+                only_files: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(small.len(), 1);
+        assert!(small[0].path.ends_with("peque.pdf"));
     }
 }

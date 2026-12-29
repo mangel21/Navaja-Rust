@@ -4,6 +4,7 @@
 //! - Fijar ventana siempre delante (`SetWindowPos` `HWND_TOPMOST` / `HWND_NOTOPMOST` manteniendo el mismo `HWND`).
 //! - Color de barra de título Windows 11 (`DWMWA_USE_IMMERSIVE_DARK_MODE` + `DWMWA_CAPTION_COLOR`).
 
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
@@ -14,6 +15,142 @@ use std::{
 use image::ImageEncoder;
 
 const ICON_CACHE_CAP: usize = 256;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WindowsIntegrationStatus {
+    pub context_menu: bool,
+    pub desktop_shortcut: bool,
+    pub start_menu_shortcut: bool,
+    pub quick_start: bool,
+    pub exe_path: String,
+}
+
+pub fn windows_integration_status() -> WindowsIntegrationStatus {
+    #[cfg(windows)]
+    if let Ok(status) = run_integration(None) {
+        return status;
+    }
+    WindowsIntegrationStatus {
+        exe_path: std::env::current_exe()
+            .map(|p| clean_win_path(&p))
+            .unwrap_or_default(),
+        ..Default::default()
+    }
+}
+
+#[cfg(windows)]
+pub fn windows_integration_apply(
+    context_menu: bool,
+    desktop_shortcut: bool,
+    quick_start: bool,
+    lang: &str,
+) -> Result<WindowsIntegrationStatus, String> {
+    run_integration(Some((context_menu, desktop_shortcut, quick_start, lang)))
+}
+
+#[cfg(not(windows))]
+pub fn windows_integration_apply(
+    _: bool,
+    _: bool,
+    _: bool,
+    _: &str,
+) -> Result<WindowsIntegrationStatus, String> {
+    Err("La integración con Windows solo está disponible en Windows.".into())
+}
+
+#[cfg(windows)]
+fn run_integration(
+    changes: Option<(bool, bool, bool, &str)>,
+) -> Result<WindowsIntegrationStatus, String> {
+    use std::{env, os::windows::process::CommandExt, process::Command};
+
+    // Las rutas se pasan como datos. Registry.CurrentUser trata el asterisco como clave literal.
+    const SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$exe = $env:NAVAJA_EXE
+$quoted = [char]34 + $exe + [char]34
+$command = $quoted + ' --abrir ' + [char]34 + '%1' + [char]34
+$keys = @('Software\Classes\*\shell\NavajaRustOpen', 'Software\Classes\Directory\shell\NavajaRustOpen')
+$hkcu = [Microsoft.Win32.Registry]::CurrentUser
+$desktop = Join-Path ([Environment]::GetFolderPath('DesktopDirectory', 'DoNotVerify')) 'Navaja (Rust).lnk'
+$programs = Join-Path ([Environment]::GetFolderPath('Programs', 'DoNotVerify')) 'Navaja (Rust).lnk'
+$startup = Join-Path ([Environment]::GetFolderPath('Startup', 'DoNotVerify')) 'Navaja (Rust) - Inicio rapido.lnk'
+function Set-NavajaShortcut($path, $enabled, $arguments) {
+    if ($enabled -ne 'true') {
+        if ([IO.File]::Exists($path)) { [IO.File]::Delete($path) }
+        return
+    }
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
+    $link = (New-Object -ComObject WScript.Shell).CreateShortcut($path)
+    $link.TargetPath = $exe
+    $link.WorkingDirectory = [IO.Path]::GetDirectoryName($exe)
+    $link.Arguments = $arguments
+    $link.IconLocation = $exe + ',0'
+    $link.Save()
+}
+if ($env:NAVAJA_APPLY -eq 'true') {
+    foreach ($path in $keys) {
+        if ($env:NAVAJA_MENU -eq 'true') {
+            $key = $hkcu.CreateSubKey($path)
+            try {
+                $key.SetValue('', $env:NAVAJA_LABEL)
+                $key.SetValue('Icon', $quoted + ',0')
+                $cmd = $key.CreateSubKey('command')
+                try { $cmd.SetValue('', $command) } finally { $cmd.Close() }
+            } finally { $key.Close() }
+        } else {
+            $hkcu.DeleteSubKeyTree($path, $false)
+        }
+    }
+    Set-NavajaShortcut $desktop $env:NAVAJA_DESKTOP ''
+    Set-NavajaShortcut $startup $env:NAVAJA_STARTUP '--precargar'
+}
+$menu = $true
+foreach ($path in $keys) {
+    $value = [Microsoft.Win32.Registry]::GetValue('HKEY_CURRENT_USER\' + $path + '\command', '', $null)
+    if ($value -ne $command) { $menu = $false }
+}
+@{
+    context_menu = $menu
+    desktop_shortcut = [IO.File]::Exists($desktop)
+    start_menu_shortcut = [IO.File]::Exists($programs)
+    quick_start = [IO.File]::Exists($startup)
+    exe_path = $exe
+} | ConvertTo-Json -Compress
+"#;
+    let exe = env::current_exe().map_err(|e| e.to_string())?;
+    let powershell = PathBuf::from(env::var_os("SystemRoot").ok_or("Falta SystemRoot")?)
+        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let mut cmd = Command::new(powershell);
+    cmd.creation_flags(0x0800_0000)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            SCRIPT,
+        ])
+        .env("NAVAJA_EXE", clean_win_path(&exe))
+        .env("NAVAJA_APPLY", changes.is_some().to_string());
+    if let Some((menu, desktop, startup, lang)) = changes {
+        let label = if lang == "en" {
+            "Open with Navaja"
+        } else {
+            "Abrir con Navaja (Rust)"
+        };
+        cmd.env("NAVAJA_MENU", menu.to_string())
+            .env("NAVAJA_DESKTOP", desktop.to_string())
+            .env("NAVAJA_STARTUP", startup.to_string())
+            .env("NAVAJA_LABEL", label);
+    }
+    let out = cmd.output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
+    }
+    serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())
+}
 
 #[derive(Default)]
 struct IconCacheInner {
@@ -340,6 +477,16 @@ pub fn apply_dwm_theme_hwnd(_hwnd_raw: isize, _theme: &str) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn integration_status_reads_windows_without_applying_changes() {
+        let status = run_integration(None).unwrap();
+        assert_eq!(
+            status.exe_path,
+            clean_win_path(&std::env::current_exe().unwrap())
+        );
+    }
 
     #[cfg(windows)]
     #[test]

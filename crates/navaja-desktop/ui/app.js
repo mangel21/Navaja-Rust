@@ -4,6 +4,478 @@
   const invoke = window.__TAURI__?.core?.invoke;
   const listen = window.__TAURI__?.event?.listen;
 
+  // Inglés por texto en español. Lo que falte aquí se queda en español.
+  const I18N_EN = {
+    "Navegación principal": "Main navigation",
+    "Contraer o expandir barra": "Collapse or expand sidebar",
+    "Archivos (Ctrl+1)": "Files (Ctrl+1)",
+    "Convertir (Ctrl+2)": "Convert (Ctrl+2)",
+    "Sistema (Ctrl+4)": "System (Ctrl+4)",
+    "Archivos": "Files",
+    "Convertir": "Convert",
+    "Sistema": "System",
+    "Cambiar tema": "Change theme",
+    "Negro": "Black",
+    "Grafito": "Graphite",
+    "Claro": "Light",
+    "Crema": "Cream",
+    "Rust nativo": "Native Rust",
+    "{n} hilos CPU": "{n} CPU threads",
+
+    "Barra superior": "Top bar",
+    "Mostrar en la carpeta": "Show in folder",
+    "Mostrar en la carpeta dentro de Archivos": "Show the file in its folder in Files",
+    "Volver a Navaja": "Back to Navaja",
+    "Volver a la ventana principal de Navaja": "Back to the main Navaja window",
+    "Segundo visor": "Second viewer",
+    "Fijar": "Pin",
+    "Fijada": "Pinned",
+    "Fijar ventana siempre delante (P)": "Keep window on top (P)",
+    "Ventana fijada delante": "Window pinned on top",
+    "Ventana fijada siempre delante": "Window pinned on top",
+    "Ventana desenfijada": "Window unpinned",
+    "Pantalla completa (F11)": "Full screen (F11)",
+    "Bandeja": "Tray",
+    "Ocultar en bandeja al cerrar": "Hide to tray on close",
+    "Bandeja desactivada": "Tray off",
+    "Atajos de teclado (F1)": "Keyboard shortcuts (F1)",
+    "Directo · {codec}": "Direct · {codec}",
+    "Transcodificado": "Transcoded",
+    "VISOR": "VIEWER",
+
+    "Arrastra la forma de onda para desplazarte": "Drag the waveform to seek",
+    "Aleatorio (S)": "Shuffle (S)",
+    "Anterior (←)": "Previous (←)",
+    "Siguiente (→)": "Next (→)",
+    "Reproducir / Pausar (Espacio)": "Play / Pause (Space)",
+    "Repetir (R)": "Repeat (R)",
+    "Velocidad de reproducción": "Playback speed",
+    "Velocidad": "Speed",
+    "Velocidad {n}×": "Speed {n}×",
+    "Silenciar (M)": "Mute (M)",
+    "Volumen": "Volume",
+    "Cola": "Queue",
+    "Cola de audio": "Audio queue",
+    "Cola de vídeo": "Video queue",
+    "Cola de la carpeta": "Folder queue",
+    "Cola de la carpeta (L)": "Folder queue (L)",
+    "Cola de carpeta (L)": "Folder queue (L)",
+    "Cerrar cola (L)": "Close queue (L)",
+    "Aleatorio activado": "Shuffle on",
+    "Aleatorio desactivado": "Shuffle off",
+    "Repetir pista": "Repeat track",
+    "Repetir carpeta": "Repeat folder",
+    "Sin repetición": "Repeat off",
+    "Silenciado": "Muted",
+    "Audio activo": "Sound on",
+    "Sonido activo": "Sound on",
+    "Onda estimada (>25 MB)": "Estimated waveform (>25 MB)",
+    "Estéreo": "Stereo",
+    "Repetir": "Repeat",
+    "Repetir vídeo activado": "Video repeat on",
+    "Repetir vídeo desactivado": "Video repeat off",
+    "Fotograma anterior (,)": "Previous frame (,)",
+    "Fotograma siguiente (.)": "Next frame (.)",
+    "{d} fotograma · {time}": "{d} frame · {time}",
+    "2× temporal": "2× while held",
+
+    "ONEDRIVE · SOLO NUBE": "ONEDRIVE · CLOUD ONLY",
+    "Primer elemento": "First item",
+    "Último elemento": "Last item",
+    "Carpeta sin más archivos de este tipo": "No more files of this type in the folder",
+    "«{name}» enviado a la Papelera": "“{name}” sent to the Recycle Bin",
+    "Alejar (-)": "Zoom out (-)",
+    "Acercar (+)": "Zoom in (+)",
+    "Ajustar": "Fit",
+    "Ajustar (0)": "Fit (0)",
+    "Tamaño real 100% (1)": "Actual size 100% (1)",
+    "Rotar": "Rotate",
+    "Rotar 90° (R)": "Rotate 90° (R)",
+    "Rotación {n}°": "Rotation {n}°",
+    "Voltear": "Flip",
+    "Espejo horizontal": "Mirror horizontally",
+    "Espejo activado": "Mirror on",
+    "Espejo desactivado": "Mirror off",
+    "Recortar": "Crop",
+    "Recortar (Enter aplica, Esc cancela)": "Crop (Enter applies, Esc cancels)",
+    "Quitar el recorte (Esc)": "Remove the crop (Esc)",
+    "Aplicar el recorte (Enter)": "Apply the crop (Enter)",
+    "Guardar copia": "Save copy",
+    "Guardar una copia con el giro, el espejo y el recorte": "Save a copy with the rotation, mirror and crop",
+    "Copia guardada: {path}": "Copy saved: {path}",
+    "No se pudo guardar la copia.": "The copy could not be saved.",
+    "Cuentagotas (C)": "Eyedropper (C)",
+    "Cuentagotas activo · clic para copiar #RRGGBB": "Eyedropper on · click to copy #RRGGBB",
+    "{hex} · ({x}, {y}) copiado": "{hex} · ({x}, {y}) copied",
+    "Color {hex} copiado al portapapeles": "Color {hex} copied to the clipboard",
+    "Foco": "Focus",
+    "Modo foco (F)": "Focus mode (F)",
+    "Papelera": "Recycle Bin",
+    "Enviar a Papelera (Supr)": "Send to Recycle Bin (Del)",
+
+    "Buscar texto en el PDF (Enter)...": "Find text in the PDF (Enter)...",
+    "Coincidencia anterior": "Previous match",
+    "Siguiente coincidencia": "Next match",
+    "Cerrar búsqueda (Esc)": "Close search (Esc)",
+    "Miniaturas": "Thumbnails",
+    "Miniaturas de páginas": "Page thumbnails",
+    "Ocultar miniaturas": "Hide thumbnails",
+    "Miniaturas a la derecha": "Thumbnails on the right",
+    "Página anterior (← / RePág)": "Previous page (← / PgUp)",
+    "Página siguiente (→ / AvPág)": "Next page (→ / PgDn)",
+    "Ir a página": "Go to page",
+    "Ir a página {n}": "Go to page {n}",
+    "Página {n}": "Page {n}",
+    "Papel": "Paper",
+    "Oscuro": "Dark",
+    "Alternar papel claro / oscuro invertido (T)": "Toggle light / inverted dark paper (T)",
+    "Buscar": "Find",
+    "Buscar en el PDF (Ctrl+F)": "Find in the PDF (Ctrl+F)",
+    "Exportar PNG": "Export PNG",
+    "Exportar página actual como PNG": "Export the current page as PNG",
+    "Editar páginas…": "Edit pages…",
+    "Editar páginas en la vista PDF": "Edit pages in the PDF view",
+    "Pág. {page} · {n} coinc.": "Page {page} · {n} matches",
+    "Sin coincidencias en el PDF": "No matches in the PDF",
+    "PDF: oscuro invertido": "PDF: inverted dark",
+    "PDF: papel claro": "PDF: light paper",
+    "PDF: ajustar": "PDF: fit",
+    "PNG guardado: {name}": "PNG saved: {name}",
+    "Copiar texto": "Copy text",
+    "Copiar el texto de esta página": "Copy the text of this page",
+    "Texto copiado: {n} caracteres": "Text copied: {n} characters",
+    "Esta página no contiene texto seleccionable.": "This page has no selectable text.",
+    "No se pudo copiar el texto.": "The text could not be copied.",
+    "Firmar": "Sign",
+    "Firmar PDF": "Sign PDF",
+    "Dibujar una firma y colocarla en esta página": "Draw a signature and place it on this page",
+    "Dibuja aquí tu firma": "Draw your signature here",
+    "Azul": "Blue",
+    "Rojo": "Red",
+    "Fino": "Fine",
+    "Medio": "Medium",
+    "Cargar PNG": "Load PNG",
+    "Quitar fondo blanco": "Remove white background",
+    "La firma queda dibujada en la página. No es un certificado digital.": "The signature is drawn on the page. It is not a digital certificate.",
+    "Colocar en página": "Place on page",
+    "Arrastra para mover la firma": "Drag to move the signature",
+    "Arrastra para cambiar el tamaño": "Drag to resize",
+    "Guardar PDF firmado": "Save signed PDF",
+    "No se pudo leer esa imagen.": "That image could not be read.",
+    "PDF firmado: {path}": "Signed PDF: {path}",
+
+    "Lugares y unidades": "Places and drives",
+    "Lugares": "Places",
+    "Unidades": "Drives",
+    "Escritorio": "Desktop",
+    "Descargas": "Downloads",
+    "Documentos": "Documents",
+    "Imágenes": "Pictures",
+    "Vídeos": "Videos",
+    "Música": "Music",
+    "Inicio": "Home",
+    "{free} libres de {total}": "{free} free of {total}",
+    "Nueva pestaña (Ctrl+T)": "New tab (Ctrl+T)",
+    "Cerrar pestaña (Ctrl+W)": "Close tab (Ctrl+W)",
+    "{n} elementos": "{n} items",
+    "{n} coincidencias": "{n} matches",
+    "Atrás (Alt+Izq)": "Back (Alt+Left)",
+    "Adelante (Alt+Der)": "Forward (Alt+Right)",
+    "Subir nivel (Alt+Arriba)": "Up one level (Alt+Up)",
+    "Actualizar (F5)": "Refresh (F5)",
+    "Clic para editar la ruta (Ctrl+L)": "Click to edit the path (Ctrl+L)",
+    "Alternar filtro local (Ctrl+F) / búsqueda paralela (Ctrl+Shift+F)": "Toggle local filter (Ctrl+F) / parallel search (Ctrl+Shift+F)",
+    "Filtrar carpeta (Ctrl+F)": "Filter folder (Ctrl+F)",
+    "Buscar recursivo (*patron*)": "Search subfolders (*pattern*)",
+    "Buscar recursivo (*patron*) + Enter": "Search subfolders (*pattern*) + Enter",
+    "Limpiar": "Clear",
+    "Nueva carpeta": "New folder",
+    "Renombrar (F2)": "Rename (F2)",
+    "Renombrar en lote ({n} elementos, F2)": "Batch rename ({n} items, F2)",
+    "Enviar a la Papelera (Supr)": "Send to Recycle Bin (Del)",
+    "Vista rápida (Espacio)": "Quick look (Space)",
+    "Vista rápida": "Quick look",
+    "Nombre": "Name",
+    "Carpeta": "Folder",
+    "Tipo": "Type",
+    "Tamaño": "Size",
+    "Modificado": "Modified",
+    "CARPETA": "FOLDER",
+    "ARCHIVO": "FILE",
+    "archivo": "file",
+    "carpeta": "folder",
+    "Hoy": "Today",
+    "Ayer": "Yesterday",
+    "Esta semana": "This week",
+    "Este mes": "This month",
+    "Anterior": "Older",
+    "Carpetas": "Folders",
+    "Esta carpeta está vacía.": "This folder is empty.",
+    "Sin coincidencias en subcarpetas.": "No matches in subfolders.",
+    "Ningún archivo coincide con el filtro.": "No file matches the filter.",
+    "Sin selección": "Nothing selected",
+    "1 seleccionado · {what}": "1 selected · {what}",
+    "{n} seleccionados · {what}": "{n} selected · {what}",
+    "Carpetas primero": "Folders first",
+    "Mostrar carpetas antes que archivos": "Show folders before files",
+    "Iconos en color": "Color icons",
+    "Tintes sutiles por familia solo en los iconos": "Subtle tints by file type, icons only",
+    "Comprimir ZIP": "Compress to ZIP",
+    "Extraer ZIP": "Extract ZIP",
+    "Enviar a Convertir": "Send to Convert",
+    "Enviar a PDF": "Send to PDF",
+    "A Convertir": "To Convert",
+    "A Convertir ({n})": "To Convert ({n})",
+    "A PDF": "To PDF",
+    "A PDF ({n})": "To PDF ({n})",
+    "Selecciona un archivo o pulsa": "Select a file or press",
+    "para previsualizar imágenes, texto, PDF o vídeo al instante.": "to preview images, text, PDF or video instantly.",
+    "Abrir": "Open",
+    "Explorador": "Explorer",
+    "Copiar": "Copy",
+    "Extensión": "Extension",
+    "Dimensiones": "Dimensions",
+    "Canal alfa": "Alpha channel",
+    "Sí": "Yes",
+    "{n} página": "{n} page",
+    "{n} páginas": "{n} pages",
+    "Páginas": "Pages",
+    "Autor": "Author",
+    "Productor": "Producer",
+    "Protección": "Protection",
+    "Cifrado": "Encrypted",
+    "Resolución": "Resolution",
+    "Duración": "Duration",
+    "Códec": "Codec",
+    "Rango": "Range",
+    "Tabla": "Table",
+    "{rows} filas × {cols} col.": "{rows} rows × {cols} col.",
+    "Columnas": "Columns",
+    "Aviso": "Notice",
+    "[… truncado a 16 KB]": "[… truncated to 16 KB]",
+    "Mostrar en el Explorador": "Show in Explorer",
+    "Comprimir a ZIP": "Compress to ZIP",
+    "Extraer ZIP aquí": "Extract ZIP here",
+    "Copiar archivo (Ctrl+C)": "Copy file (Ctrl+C)",
+    "Duplicar (Ctrl+D)": "Duplicate (Ctrl+D)",
+    "SHA-256 en {time}": "SHA-256 in {time}",
+    "Renombrar elemento": "Rename item",
+    "Renombrado a «{name}» · Ctrl+Z para deshacer": "Renamed to “{name}” · Ctrl+Z to undo",
+    "Renombrar en lote": "Batch rename",
+    "Renombrar en lote ({n} elementos)": "Batch rename ({n} items)",
+    "Plantilla de nombre": "Name template",
+    "Actual": "Current",
+    "Nuevo": "New",
+    "Aplicar": "Apply",
+    "Cancelar": "Cancel",
+    "Aceptar": "OK",
+    " ({n} solo-nube omitidos)": " ({n} cloud-only skipped)",
+    "{n} copia creada{skip}": "{n} copy created{skip}",
+    "{n} copias creadas{skip}": "{n} copies created{skip}",
+    "No hay pestañas cerradas para reabrir.": "No closed tabs to reopen.",
+    "Carpeta «{name}» creada": "Folder “{name}” created",
+    "{n} elemento enviado a la Papelera": "{n} item sent to the Recycle Bin",
+    "{n} elementos enviados a la Papelera": "{n} items sent to the Recycle Bin",
+    "{n} archivo copiado": "{n} file copied",
+    "{n} archivos copiados": "{n} files copied",
+    "ZIP creado ({n} archivo, {size}){skip}": "ZIP created ({n} file, {size}){skip}",
+    "ZIP creado ({n} archivos, {size}){skip}": "ZIP created ({n} files, {size}){skip}",
+    "Extraído {n} archivo en «{dir}»": "{n} file extracted to “{dir}”",
+    "Extraídos {n} archivos en «{dir}»": "{n} files extracted to “{dir}”",
+
+    "Ir a carpeta": "Go to folder",
+    "Ir a carpeta, lugar, unidad o ruta (.., ~)...": "Go to folder, place, drive or path (.., ~)...",
+    "↑/↓ elegir · Enter abrir · Ctrl+Enter pestaña nueva": "↑/↓ choose · Enter open · Ctrl+Enter new tab",
+    "Sin carpetas coincidentes. Escribe una ruta absoluta, «..» o «~».": "No matching folders. Type an absolute path, “..” or “~”.",
+    "Carpeta superior (..)": "Parent folder (..)",
+    "Ir a «{path}»": "Go to “{path}”",
+    "Ruta": "Path",
+    "Subir": "Up",
+    "Lugar": "Place",
+    "Unidad": "Drive",
+    "Reciente": "Recent",
+
+    "Añadir": "Add",
+    "Añadir ruta de archivo o arrastra aquí...": "Add a file path or drop files here...",
+    "Copiar resultados": "Copy results",
+    "SOLTAR AQUÍ": "DROP HERE",
+    "Imágenes, vídeos, audio, datos, documentos o ZIP para añadir al lote": "Images, videos, audio, data, documents or ZIP to add to the batch",
+    "Imagen": "Image",
+    "Vídeo": "Video",
+    "Datos": "Data",
+    "Formato de salida": "Output format",
+    "Calidad JPEG": "JPEG quality",
+    "Lado máx. (px)": "Max side (px)",
+    "Misma carpeta que cada entrada": "Same folder as each input",
+    "Límite por destino": "Limit by destination",
+    "Ej. 10 o 8,5": "E.g. 10 or 8.5",
+    "Formato": "Format",
+    "Aceleración por GPU": "GPU acceleration",
+    "Conservar 60 fps originales": "Keep original 60 fps",
+    "Crear ZIP": "Create ZIP",
+    "Encoger vídeo": "Shrink video",
+    "Convertir audio": "Convert audio",
+    "Convertir datos": "Convert data",
+    "Convertir documentos": "Convert documents",
+    "EXTRAER": "EXTRACT",
+    "Esos archivos ya están en el lote.": "Those files are already in the batch.",
+    "Ver": "Show",
+    "Quitar": "Remove",
+    "Encogiendo vídeo": "Shrinking video",
+    "Convirtiendo audio": "Converting audio",
+    "Convirtiendo datos": "Converting data",
+    "Convirtiendo documentos": "Converting documents",
+    "Extrayendo ZIP": "Extracting ZIP",
+    "Creando ZIP": "Creating ZIP",
+    "Error al convertir": "Conversion failed",
+    "Error al encoger": "Shrinking failed",
+    "{ok}/{total} · Copiado": "{ok}/{total} · Copied",
+    "{ok}/{total} extraídos": "{ok}/{total} extracted",
+    "Lote completado en {time}": "Batch done in {time}",
+    "Lote terminado con avisos": "Batch finished with warnings",
+    "Vídeo listo y copiado al portapapeles ({time})": "Video ready and copied to the clipboard ({time})",
+    "{n} resultado copiado": "{n} result copied",
+    "{n} resultados copiados": "{n} results copied",
+    "Archivo copiado.": "File copied.",
+
+    "0 pág.": "0 pages",
+    "{n} pág.": "{n} pages",
+    "{n} PÁG.": "{n} PAGES",
+    "Añadir ruta de archivo .pdf o arrastra aquí...": "Add a .pdf file path or drop files here...",
+    "Operación": "Operation",
+    "Unir": "Merge",
+    "Extraer": "Extract",
+    "Operación PDF": "PDF operation",
+    "Páginas a extraer": "Pages to extract",
+    "Ej. 1-3, 5, 8- o impares": "E.g. 1-3, 5, 8- or impares (odd)",
+    "Ángulo de giro": "Rotation angle",
+    "Páginas a rotar": "Pages to rotate",
+    "todas, 1-3, impares...": "todas (all), 1-3, impares (odd)...",
+    "Unir PDFs": "Merge PDFs",
+    "Extraer páginas": "Extract pages",
+    "Rotar {n}°": "Rotate {n}°",
+    "UNIDO": "MERGED",
+    "EXTRAÍDO": "EXTRACTED",
+    "ROTADO {n}°": "ROTATED {n}°",
+    "Selecciona archivos con extensión .pdf.": "Select files with the .pdf extension.",
+    "PDF copiado al portapapeles.": "PDF copied to the clipboard.",
+    "Bajar": "Down",
+
+    "Actualizar": "Refresh",
+    "Apariencia": "Appearance",
+    "Integración con Windows": "Windows integration",
+    "Menú contextual del Explorador": "Explorer context menu",
+    "Acceso directo en el Escritorio": "Desktop shortcut",
+    "Inicio rápido en la bandeja": "Quick start in the tray",
+    "No disponible en esta compilación.": "Not available in this build.",
+    "Integración con Windows aplicada": "Windows integration applied",
+    "Compilador": "Compiler",
+    "Hilos lógicos": "Logical threads",
+    "Plataforma": "Platform",
+    "Carpeta base": "Base folder",
+    "No disponible": "Not available",
+    "Atajos de teclado": "Keyboard shortcuts",
+
+    "Cerrar (Esc)": "Close (Esc)",
+    "Cancelar (Esc)": "Cancel (Esc)",
+    "Ctrl+Mayús+T": "Ctrl+Shift+T",
+    "Ctrl+Mayús+F": "Ctrl+Shift+F",
+    "Espacio": "Space",
+    "Supr": "Del",
+    "RePág": "PgUp",
+    "AvPág": "PgDn",
+    "Paleta «Ir a carpeta»": "“Go to folder” palette",
+    "Nueva / cerrar pestaña": "New / close tab",
+    "Reabrir pestaña cerrada": "Reopen closed tab",
+    "Editar barra de ruta": "Edit the path bar",
+    "Filtro local / búsqueda paralela": "Local filter / parallel search",
+    "Alternar Vista rápida": "Toggle Quick look",
+    "Renombrar (1) o en lote (>1)": "Rename (1) or batch (>1)",
+    "Duplicar selección": "Duplicate selection",
+    "Deshacer renombrado / carpeta": "Undo rename / folder",
+    "Copiar / seleccionar todo": "Copy / select all",
+    "Papelera / actualizar": "Recycle Bin / refresh",
+    "Atrás / adelante / subir": "Back / forward / up",
+    "Visores (Foto · Vídeo · Audio)": "Viewers (Photo · Video · Audio)",
+    "Archivo anterior / siguiente": "Previous / next file",
+    "Fijar ventana siempre delante": "Keep window on top",
+    "Modo foco / pantalla completa": "Focus mode / full screen",
+    "Zoom foto (rueda hacia cursor)": "Photo zoom (wheel towards cursor)",
+    "Rotar o repetir / cuentagotas": "Rotate or repeat / eyedropper",
+    "Reproducir / pausar": "Play / pause",
+    "Fotograma anterior / siguiente": "Previous / next frame",
+    "Velocidad / silenciar": "Speed / mute",
+    "Cola de carpeta / Papelera": "Folder queue / Recycle Bin",
+    "PDF y Convertir": "PDF and Convert",
+    "Página anterior / siguiente PDF": "Previous / next PDF page",
+    "Papel oscuro / buscar texto PDF": "Dark paper / find PDF text",
+    "Archivos · Convertir · PDF · Sistema": "Files · Convert · PDF · System",
+    "Mostrar u ocultar esta hoja": "Show or hide this sheet",
+
+    "Editar": "Edit",
+    "Voltear y recortar": "Flip and crop",
+    "Más acciones": "More actions",
+    "Solo nube": "Cloud only",
+    "«{name}» está solo en OneDrive. Navaja no lo descarga para enseñarlo.": "“{name}” is only in OneDrive. Navaja does not download it to show it.",
+    "Bandeja activa: al cerrar, Navaja sigue en la bandeja": "Tray on: Navaja stays in the tray when you close it",
+    "{n} elemento renombrado · Ctrl+Z para deshacer": "{n} item renamed · Ctrl+Z to undo",
+    "{n} elementos renombrados · Ctrl+Z para deshacer": "{n} items renamed · Ctrl+Z to undo",
+    "Nombre original": "Original name",
+    "Número con 2 cifras": "2-digit number",
+    "Número con 3 cifras": "3-digit number",
+    "Nombre de la carpeta": "Folder name",
+    "Suelta archivos aquí": "Drop files here",
+    "O añade una ruta arriba, o envíalos desde Archivos. El modo se elige solo según el tipo.": "Or add a path above, or send them from Files. The mode is picked from the file type.",
+    "Cualquier archivo o carpeta": "Any file or folder",
+    "Modo de conversión": "Conversion mode",
+    "Carpeta de salida": "Output folder",
+    "Sobrescribir si ya existe": "Overwrite if it exists",
+    "Color de fondo": "Background color",
+    "Sustituye a las zonas transparentes": "Replaces transparent areas",
+    "Falta FFmpeg": "FFmpeg is missing",
+    "Vídeo y audio lo necesitan; el resto funciona sin él.": "Video and audio need it; everything else works without it.",
+    "Otro tamaño (MB)": "Other size (MB)",
+    "Copiar al portapapeles al terminar": "Copy to clipboard when done",
+    "WAV y FLAC no pierden calidad: no usan bitrate.": "WAV and FLAC are lossless: they do not use a bitrate.",
+    "De un vídeo se extrae su pista de audio.": "For a video, its audio track is extracted.",
+    "Se omiten los archivos que están solo en la nube.": "Cloud-only files are skipped.",
+    "Destino": "Destination",
+    "Automático, junto al original": "Automatic, next to the original",
+    "Convertir imágenes": "Convert images",
+    "Abrir carpeta": "Open folder",
+    "Copia los archivos para pegarlos donde quieras": "Copies the files so you can paste them anywhere",
+    "Convirtiendo imágenes": "Converting images",
+    "{ok}/{total} listos": "{ok}/{total} done",
+    "{n} % menos": "{n}% smaller",
+    "{n} % más": "{n}% larger",
+    "En {name}": "In {name}",
+    "{n} archivo → ZIP": "{n} file → ZIP",
+    "{n} archivos → ZIP": "{n} files → ZIP",
+    "ZIP creado ({size}) en {time}": "ZIP created ({size}) in {time}",
+    "{n} archivo extraído": "{n} file extracted",
+    "{n} archivos extraídos": "{n} files extracted",
+    "WhatsApp ligero": "WhatsApp light",
+    "Correo": "Email",
+    "Suelta documentos PDF aquí": "Drop PDF documents here",
+    "O añade una ruta arriba, o envíalos desde Archivos.": "Or add a path above, or send them from Files.",
+    "Añade dos o más. Se unen en el orden de la lista.": "Add two or more. They are merged in list order.",
+    "Ej. 1-3, 5, 8-, impares, pares o todas. Se aplica al documento seleccionado.": "E.g. 1-3, 5, 8-, impares (odd), pares (even) or todas (all). Applies to the selected document.",
+    "Ruta de salida": "Output path",
+    "Automática, junto al original": "Automatic, next to the original",
+    "PDF listo en {time}": "PDF ready in {time}",
+    "Atajos (F1)": "Shortcuts (F1)",
+    "«Abrir con Navaja» al hacer clic derecho en un archivo.": "“Open with Navaja” when you right-click a file.",
+    "Un icono para abrir Navaja.": "An icon to open Navaja.",
+    "Se prepara al iniciar sesión para abrirse al instante.": "Gets ready at sign-in so it opens instantly.",
+    "Cambios sin aplicar": "Changes not applied",
+    "Entorno": "Environment",
+    "Motores": "Engines",
+    "Formatos de salida": "Output formats",
+    "Límites de vídeo": "Video limits",
+    "Instalado": "Installed",
+    "No instalado (solo vídeo y audio)": "Not installed (video and audio only)",
+  };
+
   const ROW_H = 30;
   const OVERSCAN = 10;
 
@@ -34,6 +506,7 @@
   const state = {
     view: "files",
     theme: localStorage.getItem("navaja_theme") || "negro",
+    lang: localStorage.getItem("navaja_lang") === "en" ? "en" : "es",
     collapsed: localStorage.getItem("navaja_rail_collapsed") === "1",
     quickLookOpen: true,
     quickLookReqId: 0,
@@ -59,6 +532,7 @@
     dragOutPending: null,
     suppressNextRowClick: false,
     system: null,
+    winStatus: undefined, // sin consultar; null = el backend no responde
     boot: null,
     capabilitiesLoaded: false,
     placesLoaded: false,
@@ -95,6 +569,14 @@
       offscreenSrc: null,
       lastColor: null,
       hoverPixel: null,
+      flipH: false,
+      editing: false, // barra «Editar» abierta; se conserva al pasar de foto
+      savedEdit: "",
+      // Recorte en píxeles de la imagen original (tras EXIF, antes de espejo y giro)
+      crop: null,
+      cropping: false,
+      cropDraft: null,
+      cropDrag: null,
       lastMouseX: null,
       lastMouseY: null,
     },
@@ -105,6 +587,7 @@
       shuffle: false,
       peaks: [],
       peaksReal: false,
+      waveStatus: () => "",
       decodeAbort: null,
       decodeCtx: null,
       rafId: 0,
@@ -145,6 +628,20 @@
       baseW: 0,
       baseH: 0,
     },
+    // Firma: trazos e imagen del lienzo, y su posición normalizada (0..1) en la página
+    sign: {
+      ink: "#111111",
+      pen: 7,
+      strokes: [],
+      active: null,
+      bitmap: null,
+      image: null,
+      stamp: null,
+      placing: false,
+      saving: false,
+      rect: null,
+      drag: null,
+    },
 
     // Arrastre temprano (deduplicado antes/después del montaje)
     uiMounted: false,
@@ -159,16 +656,19 @@
 
     // Convertir
     mode: "image",
+    modePicked: null, // último modo elegido a mano
     queue: [],
     imageFormat: "jpg",
     videoPreset: "discord",
     videoFormat: "mp4",
+    audioFormat: "mp3",
+    audioBitrate: 192,
     dataFormat: "json",
     docFormat: "html",
     zipOp: "create",
     lastOutputs: [],
     batchTimerId: 0,
-    batchStartedAt: 0,
+    batchResult: null,
     busy: false,
 
     // PDF
@@ -178,6 +678,7 @@
     pdfDeg: 90,
     pdfBusy: false,
     pdfLastOutput: null,
+    pdfResult: null,
 
     // Modal
     modalResolve: null,
@@ -185,6 +686,95 @@
 
   const $ = (id) => document.getElementById(id);
   const activeTab = () => state.tabs.find((t) => t.id === state.activeTabId) || state.tabs[0];
+
+  // ========= IDIOMA =========
+  function t(key, vars) {
+    const text = (state.lang === "en" && I18N_EN[key]) || key;
+    return vars ? text.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m)) : text;
+  }
+
+  function tn(n, one, many, vars) {
+    return t(n === 1 ? one : many, { n, ...vars });
+  }
+
+  function decimal(value) {
+    return state.lang === "en" ? String(value) : String(value).replace(".", ",");
+  }
+
+  // data-i18n traduce los nodos de texto propios del elemento; las otras marcas, su atributo.
+  // La clave es el texto en español del HTML, que se guarda la primera vez.
+  const I18N_ATTRS = [
+    ["data-i18n-title", "title"],
+    ["data-i18n-placeholder", "placeholder"],
+    ["data-i18n-aria", "aria-label"],
+  ];
+  const i18nSource = new WeakMap();
+  function translateDocument() {
+    document.documentElement.lang = state.lang;
+    document.querySelectorAll("[data-i18n]").forEach((el) => {
+      if (!i18nSource.has(el)) {
+        i18nSource.set(el, [...el.childNodes]
+          .filter((node) => node.nodeType === Node.TEXT_NODE && node.nodeValue.trim())
+          .map((node) => ({ node, raw: node.nodeValue })));
+      }
+      for (const { node, raw } of i18nSource.get(el)) {
+        const [, pre, body, post] = raw.match(/^(\s*)([\s\S]*?)(\s*)$/);
+        node.nodeValue = pre + t(body.replace(/\s+/g, " ")) + post;
+      }
+    });
+    for (const [mark, attr] of I18N_ATTRS) {
+      document.querySelectorAll(`[${mark}]`).forEach((el) => {
+        if (!el.getAttribute(mark)) el.setAttribute(mark, el.getAttribute(attr));
+        el.setAttribute(attr, t(el.getAttribute(mark)));
+      });
+    }
+  }
+
+  function renderLangPicker() {
+    document.querySelectorAll("#lang-segmented .seg").forEach((b) => {
+      b.classList.toggle("active", b.dataset.lang === state.lang);
+    });
+  }
+
+  function setLanguage(lang, persist = true) {
+    const next = lang === "en" ? "en" : "es";
+    if (persist) localStorage.setItem("navaja_lang", next);
+    if (next === state.lang) return;
+    state.lang = next;
+    applyLanguage();
+  }
+
+  // Traduce el HTML y vuelve a pintar lo que genera app.js.
+  function applyLanguage() {
+    translateDocument();
+    renderLangPicker();
+    updateTopbar();
+    renderTabs();
+    renderFilterHint();
+    if (activeTab().path) {
+      renderFileCount();
+      renderVirtualRows();
+      updateSelectionUI();
+    }
+    renderPlacesAndDrives();
+    updateRunLabel();
+    renderQueue();
+    renderPdfList();
+    if (state.boot) populateStaticCatalog(state.boot);
+    if (state.system) renderSystemStatus(state.system);
+    if (state.winStatus !== undefined) renderWindowsNote();
+    updateViewerToolbar();
+    renderViewerQueue();
+    renderBatchResult();
+    renderPdfResult();
+    $("audio-wave-status").textContent = state.viewerAudio.waveStatus();
+    if (state.viewerDesc?.cloud_only) renderCloudMessage();
+    if (state.viewerPdf.thumbsOpen) {
+      state.viewerPdf.thumbsRenderedPath = null;
+      renderPdfThumbs();
+    }
+    renderPdfSearchResults();
+  }
 
   let toastTimer = null;
   function showToast(message, kind = "") {
@@ -198,7 +788,7 @@
 
   function formatMs(ms) {
     if (ms == null || Number.isNaN(ms)) return "—";
-    return ms < 1000 ? `${ms.toFixed(1)} ms` : `${(ms / 1000).toFixed(2)} s`;
+    return ms < 1000 ? `${decimal(ms.toFixed(1))} ms` : `${decimal((ms / 1000).toFixed(2))} s`;
   }
 
   function formatBytes(bytes) {
@@ -207,7 +797,7 @@
     const units = ["B", "KB", "MB", "GB", "TB"];
     let i = 0;
     while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
-    return i === 0 || n >= 100 ? `${Math.round(n)} ${units[i]}` : `${n.toFixed(1).replace(".", ",")} ${units[i]}`;
+    return i === 0 || n >= 100 ? `${Math.round(n)} ${units[i]}` : `${decimal(n.toFixed(1))} ${units[i]}`;
   }
 
   function formatDate(unixSec) {
@@ -239,7 +829,10 @@
     hud.hidden = false;
     clearTimeout(viewerHudTimer);
     if (!persist) {
-      viewerHudTimer = setTimeout(() => { hud.hidden = true; }, 1150);
+      viewerHudTimer = setTimeout(() => {
+        if (state.viewerPhoto.cropping) showCropSize();
+        else hud.hidden = true;
+      }, 1150);
     }
   }
 
@@ -280,7 +873,7 @@
   }
 
   function tabDisplayTitle(path) {
-    if (!path) return "Inicio";
+    if (!path) return t("Inicio");
     const clean = path.replace(/[\\/]+$/, "");
     if (/^[A-Za-z]:$/.test(clean)) return clean + "\\";
     const parts = clean.split(/[\\/]/);
@@ -340,9 +933,9 @@
       state.alwaysOnTop = !!metrics.is_always_on_top;
       updateTopbar();
       if (state.view === "viewer") {
-        showViewerHud(state.alwaysOnTop ? "Ventana fijada delante" : "Ventana desenfijada");
+        showViewerHud(state.alwaysOnTop ? t("Ventana fijada delante") : t("Ventana desenfijada"));
       } else {
-        showToast(state.alwaysOnTop ? "Ventana fijada siempre delante" : "Ventana desenfijada");
+        showToast(state.alwaysOnTop ? t("Ventana fijada siempre delante") : t("Ventana desenfijada"));
       }
       return metrics;
     } catch (err) {
@@ -423,7 +1016,7 @@
     trayBtn.setAttribute("aria-pressed", state.trayMode ? "true" : "false");
     if (pinBtn) {
       pinBtn.setAttribute("aria-pressed", state.alwaysOnTop ? "true" : "false");
-      pinBtn.textContent = state.alwaysOnTop ? "Fijada" : "Fijar";
+      pinBtn.textContent = state.alwaysOnTop ? t("Fijada") : t("Fijar");
     }
     if (state.view === "viewer" && state.viewerDesc) {
       $("topbar-title").textContent = state.viewerDesc.name;
@@ -431,7 +1024,7 @@
       toolsBtn.hidden = !state.viewerOnly;
       newViewerBtn.hidden = false;
       if (state.viewerDesc.cloud_only) {
-        badge.textContent = "CLOUD_ONLY";
+        badge.textContent = t("Solo nube");
         badge.hidden = false;
       } else if (state.viewerDesc.kind === "pdf") {
         badge.textContent = `PDF · ${state.viewerPdf.page}/${state.viewerPdf.pageCount}`;
@@ -440,19 +1033,19 @@
         const label =
           state.viewerPlan.plan === "transcode_hevc" ? "HEVC → H.264" :
           state.viewerPlan.plan === "remux_audio" ? "Audio → AAC" :
-          state.viewerPlan.plan === "direct" ? `Directo · ${state.viewerPlan.video_codec.toUpperCase()}` :
-          "Transcodificado";
+          state.viewerPlan.plan === "direct" ? t("Directo · {codec}", { codec: state.viewerPlan.video_codec.toUpperCase() }) :
+          t("Transcodificado");
         badge.textContent = label;
         badge.hidden = false;
       } else {
-        badge.textContent = (state.viewerDesc.ext || "VISOR").toUpperCase();
+        badge.textContent = (state.viewerDesc.ext || t("VISOR")).toUpperCase();
         badge.hidden = false;
       }
     } else {
       $("topbar-title").textContent =
-        state.view === "files" ? "Archivos" :
-        state.view === "convert" ? "Convertir" :
-        state.view === "pdf" ? "PDF" : "Sistema";
+        state.view === "files" ? t("Archivos") :
+        state.view === "convert" ? t("Convertir") :
+        state.view === "pdf" ? "PDF" : t("Sistema");
       badge.hidden = true;
       if (showFolderBtn) showFolderBtn.hidden = true;
       toolsBtn.hidden = true;
@@ -483,6 +1076,7 @@
       if (!state.placesLoaded) loadPlacesAndDrivesDeferred();
     } else if (view === "system") {
       if (!state.capabilitiesLoaded) loadSystemStatus();
+      loadWindowsIntegration();
     }
   }
 
@@ -514,14 +1108,14 @@
   function renderTabs() {
     const list = $("fx-tab-list");
     list.innerHTML = state.tabs
-      .map((t) => {
-        const isAct = t.id === state.activeTabId;
+      .map((tab) => {
+        const isAct = tab.id === state.activeTabId;
         const closeBtn = state.tabs.length > 1
-          ? `<button class="fx-tab-close" data-close-tab="${t.id}" type="button" title="Cerrar pestaña (Ctrl+W)">&times;</button>`
+          ? `<button class="fx-tab-close" data-close-tab="${tab.id}" type="button" title="${t("Cerrar pestaña (Ctrl+W)")}">&times;</button>`
           : "";
         return `
-          <div class="fx-tab ${isAct ? "active" : ""}" data-tab-id="${t.id}" title="${escapeHtml(t.path || "Inicio")}">
-            <span class="fx-tab-title">${escapeHtml(tabDisplayTitle(t.path))}</span>
+          <div class="fx-tab ${isAct ? "active" : ""}" data-tab-id="${tab.id}" title="${escapeHtml(tab.path || t("Inicio"))}">
+            <span class="fx-tab-title">${escapeHtml(tabDisplayTitle(tab.path))}</span>
             ${closeBtn}
           </div>`;
       })
@@ -740,6 +1334,15 @@
     }
   }
 
+  function renderFileCount() {
+    const tab = activeTab();
+    $("files-count").textContent = t(tab.searchMode ? "{n} coincidencias" : "{n} elementos", { n: tab.filtered.length });
+  }
+
+  function renderFilterHint() {
+    $("fx-filter-input").placeholder = t(activeTab().searchMode ? "Buscar recursivo (*patron*)" : "Filtrar carpeta (Ctrl+F)");
+  }
+
   function syncActiveTabUI(opts = {}) {
     const tab = activeTab();
     renderTabs();
@@ -751,17 +1354,13 @@
     $("fx-fwd-btn").disabled = tab.histIndex >= tab.history.length - 1;
     $("fx-up-btn").disabled = !tab.parent;
     $("files-timing").textContent = formatMs(tab.elapsedMs);
-    $("files-count").textContent = tab.searchMode
-      ? `${tab.filtered.length} coincidencias`
-      : `${tab.filtered.length} elementos`;
+    renderFileCount();
 
     const fbox = $("fx-filter-box");
     const finput = $("fx-filter-input");
     const keepFocus = opts.preserveFilterInput || document.activeElement === finput;
     fbox.dataset.mode = tab.searchMode ? "deep" : "filter";
-    finput.placeholder = tab.searchMode
-      ? "Buscar recursivo (*patron*)"
-      : "Filtrar carpeta (Ctrl+F)";
+    renderFilterHint();
     if (!keepFocus) {
       finput.value = tab.searchMode ? tab.searchQuery : tab.filterQuery;
     }
@@ -798,10 +1397,10 @@
       rowsEl.innerHTML = "";
       emptyEl.hidden = false;
       emptyEl.textContent = tab.searchMode
-        ? "Sin coincidencias en subcarpetas."
+        ? t("Sin coincidencias en subcarpetas.")
         : tab.filterQuery
-        ? "Ningún archivo coincide con el filtro."
-        : "Esta carpeta está vacía.";
+        ? t("Ningún archivo coincide con el filtro.")
+        : t("Esta carpeta está vacía.");
       return;
     }
 
@@ -821,7 +1420,7 @@
     for (let vis = startIdx; vis < endIdx; vis++) {
       const item = display[vis];
       if (item.isGroup) {
-        html += `<div class="fx-group-row" role="presentation"><span>${escapeHtml(item.label)}</span><span class="fx-group-count">${item.count}</span></div>`;
+        html += `<div class="fx-group-row" role="presentation"><span>${escapeHtml(t(item.label))}</span><span class="fx-group-count">${item.count}</span></div>`;
         continue;
       }
       const i = item.entryIdx;
@@ -829,7 +1428,7 @@
       const sel = tab.selected.has(e.full_path) ? " selected" : "";
       const foc = tab.focus === i ? " focused" : "";
       const dirCls = e.is_dir ? " is-dir" : "";
-      const typeLabel = e.is_dir ? "CARPETA" : (e.ext || "ARCHIVO").toUpperCase();
+      const typeLabel = e.is_dir ? t("CARPETA") : (e.ext || t("ARCHIVO")).toUpperCase();
       const folderCell = tab.searchMode
         ? `<div class="fx-cell folder-cell mono" title="${escapeHtml(e.folder || "")}">${escapeHtml(e.folder || "")}</div>`
         : "";
@@ -848,6 +1447,22 @@
         </div>`;
     }
     rowsEl.innerHTML = html;
+  }
+
+  const DATA_EXTS = ["csv", "tsv", "json", "xlsx", "xls", "ods"];
+  const DOC_EXTS = ["md", "markdown", "html", "htm", "txt"];
+
+  // Lote de Convertir al que pertenece un archivo, o null si no se puede convertir.
+  function convertFamily(kind, ext) {
+    if (["image", "video", "audio"].includes(kind)) return kind;
+    const e = (ext || "").toLowerCase();
+    if (DATA_EXTS.includes(e)) return "data";
+    if (DOC_EXTS.includes(e)) return "doc";
+    return e === "zip" ? "zip" : null;
+  }
+
+  function isConvertible(entry) {
+    return !entry.is_dir && convertFamily(entry.kind, entry.ext) !== null;
   }
 
   function getSelectedEntries(tab) {
@@ -875,23 +1490,17 @@
     const focused = tab.focus >= 0 && tab.focus < tab.filtered.length ? tab.filtered[tab.focus] : sel[0] || null;
 
     $("fx-rename-btn").disabled = n === 0;
-    $("fx-rename-btn").title = n > 1 ? `Renombrar en lote (${n} elementos, F2)` : "Renombrar (F2)";
+    $("fx-rename-btn").title = n > 1 ? t("Renombrar en lote ({n} elementos, F2)", { n }) : t("Renombrar (F2)");
     $("fx-trash-btn").disabled = n === 0;
 
     const totalSize = sel.reduce((acc, e) => acc + (e.is_dir ? 0 : (e.size || 0)), 0);
     $("fx-sel-status").textContent = n === 0
-      ? "Sin selección"
+      ? t("Sin selección")
       : n === 1
-      ? `1 seleccionado · ${sel[0].is_dir ? "carpeta" : formatBytes(sel[0].size)}`
-      : `${n} seleccionados · ${formatBytes(totalSize)}`;
+      ? t("1 seleccionado · {what}", { what: sel[0].is_dir ? t("carpeta") : formatBytes(sel[0].size) })
+      : t("{n} seleccionados · {what}", { n, what: formatBytes(totalSize) });
 
-    const convFiles = sel.filter((e) =>
-      !e.is_dir && (
-        e.kind === "image" ||
-        e.kind === "video" ||
-        ["csv", "tsv", "json", "md", "markdown", "html", "htm", "txt", "zip"].includes(e.ext)
-      )
-    );
+    const convFiles = sel.filter(isConvertible);
     const pdfFiles = sel.filter((e) => !e.is_dir && e.kind === "pdf");
     const isSingleZip = sel.length === 1 && !sel[0].is_dir && sel[0].ext === "zip";
     $("fx-zip-create-btn").hidden = sel.length === 0;
@@ -899,12 +1508,12 @@
     if ($("ctx-zip-extract")) $("ctx-zip-extract").hidden = !isSingleZip;
     $("fx-send-convert-btn").hidden = convFiles.length === 0;
     $("fx-send-convert-btn").textContent = convFiles.length > 1
-      ? `A Convertir (${convFiles.length})`
-      : "A Convertir";
+      ? t("A Convertir ({n})", { n: convFiles.length })
+      : t("A Convertir");
     $("fx-send-pdf-btn").hidden = pdfFiles.length === 0;
     $("fx-send-pdf-btn").textContent = pdfFiles.length > 1
-      ? `A PDF (${pdfFiles.length})`
-      : "A PDF";
+      ? t("A PDF ({n})", { n: pdfFiles.length })
+      : t("A PDF");
 
     $("detail-open-btn").disabled = !focused;
     $("detail-reveal-btn").disabled = !focused;
@@ -938,11 +1547,11 @@
     $("ql-pdf-card").hidden = true;
 
     const baseRows = [
-      ["Tipo", entry.is_dir ? "Carpeta" : entry.kind || "archivo"],
+      ["Tipo", entry.is_dir ? t("Carpeta") : entry.kind || t("archivo")],
       ["Extensión", entry.is_dir ? "—" : (entry.ext || "—").toUpperCase()],
       ["Tamaño", entry.human_size],
     ];
-    $("detail-kv").innerHTML = baseRows.map(([k, v]) => `<dt>${k}</dt><dd class="mono">${escapeHtml(v)}</dd>`).join("");
+    $("detail-kv").innerHTML = baseRows.map(([k, v]) => `<dt>${t(k)}</dt><dd class="mono">${escapeHtml(v)}</dd>`).join("");
 
     if (!state.quickLookOpen || entry.is_dir || !invoke) {
       $("ql-timing").textContent = "";
@@ -962,7 +1571,7 @@
       }
       if (ql.image) {
         rows.push(["Dimensiones", `${ql.image.width} × ${ql.image.height}`]);
-        rows.push(["Canal alfa", ql.image.has_alpha ? "Sí" : "No"]);
+        rows.push(["Canal alfa", ql.image.has_alpha ? t("Sí") : "No"]);
       } else if (ql.pdf) {
         const thumb = $("ql-pdf-thumb");
         if (thumb) {
@@ -973,14 +1582,14 @@
             thumb.hidden = true;
           }
         }
-        $("ql-pdf-pages").textContent = `${ql.pdf.pages} página${ql.pdf.pages === 1 ? "" : "s"}`;
+        $("ql-pdf-pages").textContent = tn(ql.pdf.pages, "{n} página", "{n} páginas");
         $("ql-pdf-title").textContent = ql.pdf.title || ql.name;
         $("ql-pdf-card").hidden = false;
         $("ql-stage").hidden = false;
         rows.push(["Páginas", String(ql.pdf.pages)]);
         if (ql.pdf.author) rows.push(["Autor", ql.pdf.author]);
         if (ql.pdf.producer) rows.push(["Productor", ql.pdf.producer]);
-        if (ql.pdf.encrypted) rows.push(["Protección", "Cifrado"]);
+        if (ql.pdf.encrypted) rows.push(["Protección", t("Cifrado")]);
       } else if (ql.video) {
         rows.push(["Resolución", `${ql.video.width} × ${ql.video.height}`]);
         rows.push(["Duración", `${ql.video.duration_secs.toFixed(1)} s`]);
@@ -988,18 +1597,18 @@
         rows.push(["Códec", ql.video.video_codec.toUpperCase()]);
         if (ql.video.is_hdr) rows.push(["Rango", "HDR"]);
       } else if (ql.text_preview != null) {
-        $("ql-text").textContent = ql.text_preview + (ql.text_truncated ? "\n\n[… truncado a 16 KB]" : "");
+        $("ql-text").textContent = ql.text_preview + (ql.text_truncated ? `\n\n${t("[… truncado a 16 KB]")}` : "");
         $("ql-text").hidden = false;
         $("ql-stage").hidden = false;
       }
       if (ql.table) {
-        rows.push(["Tabla", `${ql.table.rows} filas × ${ql.table.columns} col.`]);
+        rows.push(["Tabla", t("{rows} filas × {cols} col.", { rows: ql.table.rows, cols: ql.table.columns })]);
         if (ql.table.headers?.length) {
           rows.push(["Columnas", ql.table.headers.slice(0, 6).join(", ")]);
         }
       }
       if (ql.error) rows.push(["Aviso", ql.error]);
-      $("detail-kv").innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd class="mono">${escapeHtml(v)}</dd>`).join("");
+      $("detail-kv").innerHTML = rows.map(([k, v]) => `<dt>${t(k)}</dt><dd class="mono">${escapeHtml(v)}</dd>`).join("");
     } catch (_) {}
   }
 
@@ -1020,11 +1629,11 @@
       return;
     }
     const entry = sel[0];
-    const nextName = await askInputModal("Renombrar elemento", entry.name);
+    const nextName = await askInputModal(t("Renombrar elemento"), entry.name);
     if (!nextName || nextName.trim() === entry.name) return;
     try {
       await invoke("rename_file", { path: entry.full_path, newName: nextName.trim() });
-      showToast(`Renombrado a «${nextName.trim()}» · Ctrl+Z para deshacer`, "ok");
+      showToast(t("Renombrado a «{name}» · Ctrl+Z para deshacer", { name: nextName.trim() }), "ok");
       await loadTabDirectory(tab, tab.path, { pushHistory: false });
     } catch (err) {
       showToast(String(err), "err");
@@ -1047,14 +1656,6 @@
         template: tpl,
       });
       state.batchRenamePlan = plan;
-      const badge = $("br-badge");
-      if (plan.needs_two_phase) {
-        badge.textContent = "2 fases atómico";
-        badge.hidden = false;
-      } else {
-        badge.textContent = `${plan.items.length} elementos`;
-        badge.hidden = false;
-      }
       const errBox = $("br-errors");
       if (plan.errors && plan.errors.length) {
         errBox.textContent = plan.errors.join(" · ");
@@ -1082,7 +1683,7 @@
     if (!paths || paths.length < 2) return;
     state.batchRenamePaths = paths.slice();
     state.batchRenamePlan = null;
-    $("br-title").textContent = `Renombrar en lote (${paths.length} elementos)`;
+    $("br-title").textContent = t("Renombrar en lote ({n} elementos)", { n: paths.length });
     $("br-template").value = initialTemplate;
     $("br-errors").hidden = true;
     $("br-apply").disabled = true;
@@ -1103,8 +1704,7 @@
         template: tpl,
       });
       closeBatchRenameModal();
-      const phaseNote = res.two_phase ? " (atómico 2 fases)" : "";
-      showToast(`${res.count} elemento${res.count === 1 ? "" : "s"} renombrado${res.count === 1 ? "" : "s"}${phaseNote} · Ctrl+Z para deshacer`, "ok");
+      showToast(tn(res.count, "{n} elemento renombrado · Ctrl+Z para deshacer", "{n} elementos renombrados · Ctrl+Z para deshacer"), "ok");
       const tab = activeTab();
       await loadTabDirectory(tab, tab.path, { pushHistory: false });
       return res;
@@ -1122,8 +1722,8 @@
     if (!sel.length || !invoke) return;
     try {
       const res = await invoke("duplicate_files", { paths: sel.map((e) => e.full_path) });
-      const skip = res.skipped_cloud ? ` (${res.skipped_cloud} solo-nube omitidos)` : "";
-      showToast(`${res.created.length} copia${res.created.length === 1 ? "" : "s"} creada${res.created.length === 1 ? "" : "s"}${skip}`, "ok");
+      const skip = res.skipped_cloud ? t(" ({n} solo-nube omitidos)", { n: res.skipped_cloud }) : "";
+      showToast(tn(res.created.length, "{n} copia creada{skip}", "{n} copias creadas{skip}", { skip }), "ok");
       await loadTabDirectory(tab, tab.path, { pushHistory: false, selectPath: res.created[0] || null });
       return res;
     } catch (err) {
@@ -1168,7 +1768,7 @@
   function reopenClosedTab() {
     const path = state.closedTabs.pop();
     if (!path) {
-      showToast("No hay pestañas cerradas para reabrir.");
+      showToast(t("No hay pestañas cerradas para reabrir."));
       return false;
     }
     const nt = makeTab(path);
@@ -1244,7 +1844,7 @@
       const key = direct.replace(/[\\/]+$/, "").toLowerCase();
       seen.add(key);
       items.push({
-        label: raw === ".." ? "Carpeta superior (..)" : `Ir a «${raw}»`,
+        label: raw === ".." ? t("Carpeta superior (..)") : t("Ir a «{path}»", { path: raw }),
         path: direct,
         kind: "Ruta",
         score: 1000,
@@ -1265,10 +1865,10 @@
 
     const tab = activeTab();
     if (tab?.parent) {
-      pushCandidate("Carpeta superior (..)", tab.parent, "Subir", 160);
+      pushCandidate(t("Carpeta superior (..)"), tab.parent, "Subir", 160);
     }
     for (const q of state.quickPlaces) {
-      pushCandidate(q.label, q.path, "Lugar", 140);
+      pushCandidate(t(q.label), q.path, "Lugar", 140);
     }
     for (const d of state.drives) {
       pushCandidate(`${d.letter}: ${d.label}`, d.path, "Unidad", 120);
@@ -1285,7 +1885,7 @@
     const ul = $("goto-list");
     const items = state.gotoItems;
     if (!items.length) {
-      ul.innerHTML = `<li class="meta" style="padding:14px 10px">Sin carpetas coincidentes. Escribe una ruta absoluta, «..» o «~».</li>`;
+      ul.innerHTML = `<li class="meta" style="padding:14px 10px">${t("Sin carpetas coincidentes. Escribe una ruta absoluta, «..» o «~».")}</li>`;
       $("goto-count").textContent = "0";
       return;
     }
@@ -1299,7 +1899,7 @@
               <span class="palette-item-title">${escapeHtml(it.label)}</span>
               <span class="palette-item-path mono">${escapeHtml(it.path)}</span>
             </span>
-            <span class="palette-kind mono">${escapeHtml(it.kind)}</span>
+            <span class="palette-kind mono">${escapeHtml(t(it.kind))}</span>
           </button>
         </li>`)
       .join("");
@@ -1351,11 +1951,11 @@
   async function actionCreateFolder() {
     const tab = activeTab();
     if (!tab.path) return;
-    const name = await askInputModal("Nueva carpeta", "Nueva carpeta");
+    const name = await askInputModal(t("Nueva carpeta"), t("Nueva carpeta"));
     if (!name || !name.trim()) return;
     try {
       await invoke("create_directory", { parent: tab.path, name: name.trim() });
-      showToast(`Carpeta «${name.trim()}» creada`, "ok");
+      showToast(t("Carpeta «{name}» creada", { name: name.trim() }), "ok");
       await loadTabDirectory(tab, tab.path, { pushHistory: false });
     } catch (err) {
       showToast(String(err), "err");
@@ -1368,7 +1968,7 @@
     if (!sel.length) return;
     try {
       const count = await invoke("trash_files", { paths: sel.map((e) => e.full_path) });
-      showToast(`${count} elemento${count === 1 ? "" : "s"} enviado${count === 1 ? "" : "s"} a la Papelera`, "ok");
+      showToast(tn(count, "{n} elemento enviado a la Papelera", "{n} elementos enviados a la Papelera"), "ok");
       await loadTabDirectory(tab, tab.path, { pushHistory: false });
     } catch (err) {
       showToast(String(err), "err");
@@ -1381,7 +1981,7 @@
     if (!sel.length) return;
     try {
       await invoke("copy_to_clipboard", { paths: sel.map((e) => e.full_path) });
-      showToast(`${sel.length} archivo${sel.length === 1 ? "" : "s"} copiado${sel.length === 1 ? "" : "s"} (CF_HDROP)`, "ok");
+      showToast(tn(sel.length, "{n} archivo copiado", "{n} archivos copiados"), "ok");
     } catch (err) {
       showToast(String(err), "err");
     }
@@ -1396,8 +1996,8 @@
         paths: sel.map((e) => e.full_path),
         output: null,
       });
-      const skip = res.skipped_cloud ? ` (${res.skipped_cloud} solo-nube omitidos)` : "";
-      showToast(`ZIP creado (${res.files} archivo${res.files === 1 ? "" : "s"}, ${formatBytes(res.output_bytes)})${skip}`, "ok");
+      const skip = res.skipped_cloud ? t(" ({n} solo-nube omitidos)", { n: res.skipped_cloud }) : "";
+      showToast(tn(res.files, "ZIP creado ({n} archivo, {size}){skip}", "ZIP creado ({n} archivos, {size}){skip}", { size: formatBytes(res.output_bytes), skip }), "ok");
       await loadTabDirectory(tab, tab.path, { pushHistory: false });
     } catch (err) {
       showToast(String(err), "err");
@@ -1413,7 +2013,7 @@
         path: sel[0].full_path,
         outputDir: null,
       });
-      showToast(`Extraídos ${res.files} archivo${res.files === 1 ? "" : "s"} en «${tabDisplayTitle(res.output_dir)}»`, "ok");
+      showToast(tn(res.files, "Extraído {n} archivo en «{dir}»", "Extraídos {n} archivos en «{dir}»", { dir: tabDisplayTitle(res.output_dir) }), "ok");
       await loadTabDirectory(tab, tab.path, { pushHistory: false });
     } catch (err) {
       showToast(String(err), "err");
@@ -1442,6 +2042,12 @@
     }
   }
 
+  // Giro, espejo y recorte pendientes de guardar; vacío si la foto está como en el disco.
+  function photoEditKey() {
+    const { rot, flipH, crop } = state.viewerPhoto;
+    return rot || flipH || crop ? JSON.stringify([rot, flipH, crop]) : "";
+  }
+
   function updateViewerToolbar() {
     const desc = state.viewerDesc;
     const kind = desc && !desc.cloud_only ? desc.kind : null;
@@ -1458,12 +2064,20 @@
     $("vt-video-group").hidden = kind !== "video";
     $("vt-common-group").hidden = !desc;
     $("vt-focus").setAttribute("aria-pressed", state.viewerFocus ? "true" : "false");
-    $("vt-eyedropper").setAttribute("aria-pressed", state.viewerPhoto.eyedropper ? "true" : "false");
+    const photo = state.viewerPhoto;
+    $("vt-eyedropper").setAttribute("aria-pressed", photo.eyedropper ? "true" : "false");
+    $("vt-flip-h").setAttribute("aria-pressed", photo.flipH ? "true" : "false");
+    $("vt-crop").setAttribute("aria-pressed", photo.crop ? "true" : "false");
+    $("vt-edit").setAttribute("aria-pressed", photo.editing ? "true" : "false");
+    $("viewer-edit-bar").hidden = kind !== "image" || !photo.editing || photo.cropping;
+    const edit = photoEditKey();
+    $("vt-photo-save").hidden = kind !== "image" || photo.cropping || !edit || edit === photo.savedEdit;
+    $("vt-pdf-sign").setAttribute("aria-pressed", state.sign.placing ? "true" : "false");
     $("vt-vid-queue").setAttribute("aria-pressed", state.viewerQueueOpen ? "true" : "false");
     $("audio-queue-btn").setAttribute("aria-pressed", state.viewerQueueOpen ? "true" : "false");
     $("vt-vid-repeat").setAttribute("aria-pressed", state.viewerVideo.repeat ? "true" : "false");
     const vs = state.viewerVideo.speeds[state.viewerVideo.speedIdx];
-    $("vt-vid-speed").textContent = `${String(vs).replace(".", ",")}×`;
+    $("vt-vid-speed").textContent = `${decimal(vs)}×`;
 
     if (kind === "pdf") {
       const pdf = state.viewerPdf;
@@ -1476,7 +2090,7 @@
       $("vt-pdf-page-total").textContent = `/ ${pdf.pageCount}`;
       $("vt-pdf-zoom-label").textContent = `${Math.round(pdf.scale * 100)}%`;
       $("vt-pdf-theme").setAttribute("aria-pressed", pdf.darkPaper ? "true" : "false");
-      $("vt-pdf-theme").textContent = pdf.darkPaper ? "Oscuro" : "Papel";
+      $("vt-pdf-theme").textContent = pdf.darkPaper ? t("Oscuro") : t("Papel");
       $("vt-pdf-search").setAttribute("aria-pressed", pdf.searchOpen ? "true" : "false");
       $("vt-pdf-thumbs").setAttribute("aria-pressed", pdf.thumbsOpen ? "true" : "false");
     }
@@ -1492,7 +2106,7 @@
       return;
     }
     drawer.hidden = !state.viewerQueueOpen;
-    $("viewer-queue-title").textContent = kind === "audio" ? "Cola de audio" : "Cola de vídeo";
+    $("viewer-queue-title").textContent = kind === "audio" ? t("Cola de audio") : t("Cola de vídeo");
     $("viewer-queue-count").textContent = String(sibs.items.length);
     if (!state.viewerQueueOpen) return;
     list.innerHTML = sibs.items
@@ -1621,7 +2235,7 @@
         if (opts.wrap || (state.viewerDesc?.kind === "audio" && state.viewerAudio.repeat === "all")) {
           nextIdx = ((raw % len) + len) % len;
         } else {
-          showViewerHud(raw < 0 ? "Primer elemento" : "Último elemento");
+          showViewerHud(raw < 0 ? t("Primer elemento") : t("Último elemento"));
           return;
         }
       } else {
@@ -1643,7 +2257,7 @@
     if (!desc || !invoke) return;
     try {
       await invoke("trash_files", { paths: [desc.path] });
-      showToast(`«${desc.name}» enviado a la Papelera`, "ok");
+      showToast(t("«{name}» enviado a la Papelera", { name: desc.name }), "ok");
       const sibs = state.viewerSiblings;
       const idx = sibs.items.findIndex((it) => it.path.toLowerCase() === desc.path.toLowerCase());
       if (idx >= 0) sibs.items.splice(idx, 1);
@@ -1666,7 +2280,7 @@
         $("viewer-grid").hidden = true;
         state.viewerDesc = null;
         $("viewer-path").textContent = "";
-        $("viewer-info").textContent = "Carpeta sin más archivos de este tipo";
+        $("viewer-info").textContent = t("Carpeta sin más archivos de este tipo");
         updateTopbar();
         updateViewerToolbar();
         renderViewerQueue();
@@ -1685,16 +2299,71 @@
     const nh = imgEl.naturalHeight;
     if (!nw || !nh) return;
     const rect = stage.getBoundingClientRect();
-    const sw = Math.max(rect.width, 1);
-    const sh = Math.max(rect.height, 1);
-    const rw = p.rot % 180 === 0 ? nw : nh;
-    const rh = p.rot % 180 === 0 ? nh : nw;
+    // Al recortar queda un margen para agarrar los tiradores del borde
+    const margin = p.cropping ? 56 : 0;
+    const sw = Math.max(rect.width - margin, 1);
+    const sh = Math.max(rect.height - margin, 1);
+    const frame = photoFrame();
+    const rw = p.rot % 180 === 0 ? frame.width : frame.height;
+    const rh = p.rot % 180 === 0 ? frame.height : frame.width;
     const rawFit = Math.min(sw / rw, sh / rh);
     p.scale = clamp(fillViewport ? rawFit : Math.min(1, rawFit), 0.02, 128);
     p.panX = 0;
     p.panY = 0;
+    if (p.crop && !p.cropping) {
+      const box = imageRectToStage(frame);
+      p.panX = rect.width / 2 - (box.left + box.right) / 2;
+      p.panY = rect.height / 2 - (box.top + box.bottom) / 2;
+    }
     p.fitMode = true;
     applyPhotoTransform();
+  }
+
+  // Zona visible de la foto en píxeles originales: el recorte aplicado o la imagen entera.
+  function photoFrame() {
+    const p = state.viewerPhoto;
+    const img = $("viewer-img");
+    return p.crop && !p.cropping ? p.crop : { x: 0, y: 0, width: img.naturalWidth, height: img.naturalHeight };
+  }
+
+  // Píxel original -> punto del escenario. Mismo orden que el motor: espejo y después giro.
+  function imageToStage(x, y) {
+    const img = $("viewer-img");
+    const p = state.viewerPhoto;
+    const rect = $("viewer-stage").getBoundingClientRect();
+    const dx = (x - img.naturalWidth / 2) * (p.flipH ? -1 : 1);
+    const dy = y - img.naturalHeight / 2;
+    let rx, ry;
+    if (p.rot === 90) { rx = -dy; ry = dx; }
+    else if (p.rot === 180) { rx = -dx; ry = -dy; }
+    else if (p.rot === 270) { rx = dy; ry = -dx; }
+    else { rx = dx; ry = dy; }
+    return { x: rect.width / 2 + p.panX + rx * p.scale, y: rect.height / 2 + p.panY + ry * p.scale };
+  }
+
+  function stageToImage(sx, sy) {
+    const img = $("viewer-img");
+    const p = state.viewerPhoto;
+    const rect = $("viewer-stage").getBoundingClientRect();
+    const rx = (sx - rect.width / 2 - p.panX) / p.scale;
+    const ry = (sy - rect.height / 2 - p.panY) / p.scale;
+    let dx, dy;
+    if (p.rot === 90) { dx = ry; dy = -rx; }
+    else if (p.rot === 180) { dx = -rx; dy = -ry; }
+    else if (p.rot === 270) { dx = -ry; dy = rx; }
+    else { dx = rx; dy = ry; }
+    return { x: (p.flipH ? -dx : dx) + img.naturalWidth / 2, y: dy + img.naturalHeight / 2 };
+  }
+
+  function imageRectToStage(r) {
+    const a = imageToStage(r.x, r.y);
+    const b = imageToStage(r.x + r.width, r.y + r.height);
+    return {
+      left: Math.min(a.x, b.x),
+      top: Math.min(a.y, b.y),
+      right: Math.max(a.x, b.x),
+      bottom: Math.max(a.y, b.y),
+    };
   }
 
   function applyPhotoTransform() {
@@ -1708,19 +2377,24 @@
     imgEl.classList.toggle("pixelated", p.scale >= 12);
     imgEl.style.width = `${nw}px`;
     imgEl.style.height = `${nh}px`;
-    imgEl.style.transform = `translate(calc(-50% + ${p.panX}px), calc(-50% + ${p.panY}px)) scale(${p.scale}) rotate(${p.rot}deg)`;
+    imgEl.style.transform = `translate(calc(-50% + ${p.panX}px), calc(-50% + ${p.panY}px)) scale(${p.scale}) rotate(${p.rot}deg)${p.flipH ? " scaleX(-1)" : ""}`;
+    const frame = photoFrame();
+    imgEl.style.clipPath = p.crop && !p.cropping
+      ? `inset(${frame.y}px ${nw - frame.x - frame.width}px ${nh - frame.y - frame.height}px ${frame.x}px)`
+      : "";
 
+    stage.classList.toggle("cropping", p.cropping);
     stage.classList.toggle("eyedropper-active", p.eyedropper);
     stage.classList.toggle("panning", p.panning);
-    stage.classList.toggle("pan-ready", !p.eyedropper && !p.panning);
+    stage.classList.toggle("pan-ready", !p.eyedropper && !p.panning && !p.cropping);
 
-    const pct = p.scale >= 10 ? `${Math.round(p.scale * 100)}%` : `${Math.round(p.scale * 100)}%`;
-    $("vt-zoom-label").textContent = pct;
+    $("vt-zoom-label").textContent = `${Math.round(p.scale * 100)}%`;
     if (state.viewerDesc) {
-      const rotTxt = p.rot ? ` · ${p.rot}°` : "";
-      $("viewer-info").textContent = `${nw}×${nh} · ${pct}${rotTxt} · ${formatBytes(state.viewerDesc.size)}`;
+      const [w, h] = p.rot % 180 ? [frame.height, frame.width] : [frame.width, frame.height];
+      $("viewer-info").textContent = `${w}×${h} · ${formatBytes(state.viewerDesc.size)}`;
     }
     drawPixelGrid();
+    positionCropBox();
   }
 
   function zoomPhotoAt(newScale, clientX = null, clientY = null) {
@@ -1743,27 +2417,13 @@
   function screenToImagePixel(clientX, clientY) {
     const imgEl = $("viewer-img");
     const stage = $("viewer-stage");
-    const p = state.viewerPhoto;
-    const nw = imgEl.naturalWidth;
-    const nh = imgEl.naturalHeight;
-    if (!nw || !nh || imgEl.hidden) return null;
+    if (!imgEl.naturalWidth || !imgEl.naturalHeight || imgEl.hidden) return null;
     const rect = stage.getBoundingClientRect();
-    const cx = rect.width / 2;
-    const cy = rect.height / 2;
-    const mx = clientX - rect.left;
-    const my = clientY - rect.top;
-    const rx = (mx - cx - p.panX) / p.scale;
-    const ry = (my - cy - p.panY) / p.scale;
-    let dx, dy;
-    if (p.rot === 90) { dx = ry; dy = -rx; }
-    else if (p.rot === 180) { dx = -rx; dy = -ry; }
-    else if (p.rot === 270) { dx = -ry; dy = rx; }
-    else { dx = rx; dy = ry; }
-    const ix = dx + nw / 2;
-    const iy = dy + nh / 2;
-    const px = Math.floor(ix);
-    const py = Math.floor(iy);
-    if (px < 0 || py < 0 || px >= nw || py >= nh) return null;
+    const hit = stageToImage(clientX - rect.left, clientY - rect.top);
+    const px = Math.floor(hit.x);
+    const py = Math.floor(hit.y);
+    const f = photoFrame();
+    if (px < f.x || py < f.y || px >= f.x + f.width || py >= f.y + f.height) return null;
     return { px, py };
   }
 
@@ -1791,14 +2451,9 @@
     const ctx = canvas.getContext("2d");
     ctx.clearRect(0, 0, cw, ch);
 
-    const rw = p.rot % 180 === 0 ? nw : nh;
-    const rh = p.rot % 180 === 0 ? nh : nw;
-    const cx = rect.width / 2;
-    const cy = rect.height / 2;
-    const left = cx + p.panX - (rw / 2) * p.scale;
-    const top = cy + p.panY - (rh / 2) * p.scale;
-    const right = left + rw * p.scale;
-    const bottom = top + rh * p.scale;
+    const { left, top, right, bottom } = imageRectToStage(photoFrame());
+    const rw = Math.round((right - left) / p.scale);
+    const rh = Math.round((bottom - top) / p.scale);
 
     const cStart = Math.max(0, Math.ceil((0 - left) / p.scale));
     const cEnd = Math.min(rw, Math.floor((rect.width - left) / p.scale));
@@ -1827,13 +2482,9 @@
 
     if (p.eyedropper && p.hoverPixel) {
       const { px, py } = p.hoverPixel;
-      let col, row;
-      if (p.rot === 90) { col = nh - 1 - py; row = px; }
-      else if (p.rot === 180) { col = nw - 1 - px; row = nh - 1 - py; }
-      else if (p.rot === 270) { col = py; row = nw - 1 - px; }
-      else { col = px; row = py; }
-      const hx = Math.round((left + col * p.scale) * dpr) + 0.5;
-      const hy = Math.round((top + row * p.scale) * dpr) + 0.5;
+      const cell = imageRectToStage({ x: px, y: py, width: 1, height: 1 });
+      const hx = Math.round(cell.left * dpr) + 0.5;
+      const hy = Math.round(cell.top * dpr) + 0.5;
       const hs = Math.round(p.scale * dpr);
       ctx.strokeStyle = "#f2f2ef";
       ctx.lineWidth = Math.max(1.5, dpr);
@@ -1881,21 +2532,21 @@
     const res = samplePhotoPixel(hit.px, hit.py);
     if (!res) return null;
     await copyPlainText(res.hex);
-    showViewerHud(`${res.hex} · (${res.px}, ${res.py}) copiado`);
-    showToast(`Color ${res.hex} copiado al portapapeles`, "ok");
+    showViewerHud(t("{hex} · ({x}, {y}) copiado", { hex: res.hex, x: res.px, y: res.py }));
+    showToast(t("Color {hex} copiado al portapapeles", { hex: res.hex }), "ok");
     return res;
   }
 
   async function toggleEyedropper(fromKey = false) {
-    if (state.viewerDesc?.kind !== "image") return;
     const p = state.viewerPhoto;
+    if (state.viewerDesc?.kind !== "image" || p.cropping) return;
     p.eyedropper = !p.eyedropper;
     updateViewerToolbar();
     applyPhotoTransform();
     if (p.eyedropper && fromKey && p.lastMouseX != null && p.lastMouseY != null) {
       await pickAndCopyColorAt(p.lastMouseX, p.lastMouseY);
     } else if (p.eyedropper) {
-      showViewerHud("Cuentagotas activo · clic para copiar #RRGGBB");
+      showViewerHud(t("Cuentagotas activo · clic para copiar #RRGGBB"));
     } else {
       p.hoverPixel = null;
       drawPixelGrid();
@@ -1906,7 +2557,186 @@
     if (state.viewerDesc?.kind !== "image") return;
     state.viewerPhoto.rot = (state.viewerPhoto.rot + 90) % 360;
     resetPhotoTransform(false);
-    showViewerHud(`Rotación ${state.viewerPhoto.rot}°`);
+    updateViewerToolbar();
+    showViewerHud(t("Rotación {n}°", { n: state.viewerPhoto.rot }));
+  }
+
+  function togglePhotoEdit(force = null) {
+    state.viewerPhoto.editing = force == null ? !state.viewerPhoto.editing : !!force;
+    updateViewerToolbar();
+  }
+
+  // Espejo horizontal de lo que se ve. Con la foto girada 90° equivale a espejo más giro inverso.
+  function flipPhotoView() {
+    if (state.viewerDesc?.kind !== "image") return;
+    const p = state.viewerPhoto;
+    p.flipH = !p.flipH;
+    if (p.rot % 180) p.rot = 360 - p.rot;
+    p.panX = -p.panX;
+    applyPhotoTransform();
+    updateViewerToolbar();
+    showViewerHud(t(p.flipH ? "Espejo activado" : "Espejo desactivado"));
+  }
+
+  // ----- Recorte -----
+  function isFullPhoto(r) {
+    const img = $("viewer-img");
+    return r.width === img.naturalWidth && r.height === img.naturalHeight;
+  }
+
+  function showCropSize() {
+    const { cropDraft: r, rot } = state.viewerPhoto;
+    const [w, h] = rot % 180 ? [r.height, r.width] : [r.width, r.height];
+    showViewerHud(`${w} × ${h} px`, true);
+  }
+
+  function positionCropBox() {
+    const p = state.viewerPhoto;
+    if (!p.cropping) return;
+    const box = $("viewer-crop");
+    const r = imageRectToStage(p.cropDraft);
+    box.style.left = `${r.left}px`;
+    box.style.top = `${r.top}px`;
+    box.style.width = `${r.right - r.left}px`;
+    box.style.height = `${r.bottom - r.top}px`;
+    box.classList.toggle("full", isFullPhoto(p.cropDraft));
+    showCropSize();
+  }
+
+  function startCrop() {
+    const img = $("viewer-img");
+    const p = state.viewerPhoto;
+    if (state.viewerDesc?.kind !== "image" || p.cropping || !img.naturalWidth) return;
+    p.eyedropper = false;
+    p.hoverPixel = null;
+    p.cropping = true;
+    p.cropDraft = p.crop || { x: 0, y: 0, width: img.naturalWidth, height: img.naturalHeight };
+    $("viewer-crop").hidden = false;
+    $("viewer-crop-bar").hidden = false;
+    resetPhotoTransform(false);
+    updateViewerToolbar();
+  }
+
+  function finishCrop(apply) {
+    const p = state.viewerPhoto;
+    if (!p.cropping) return;
+    p.crop = apply && !isFullPhoto(p.cropDraft) ? p.cropDraft : null;
+    closeCropUi();
+    resetPhotoTransform(false);
+    updateViewerToolbar();
+  }
+
+  function closeCropUi() {
+    const p = state.viewerPhoto;
+    p.cropping = false;
+    p.cropDraft = null;
+    p.cropDrag = null;
+    $("viewer-crop").hidden = true;
+    $("viewer-crop-bar").hidden = true;
+    $("viewer-stage").classList.remove("cropping");
+    hideViewerHud();
+  }
+
+  function beginCropDrag(e) {
+    const p = state.viewerPhoto;
+    const stage = $("viewer-stage");
+    const rect = stage.getBoundingClientRect();
+    const handle = e.target.dataset?.cropHandle;
+    const inside = e.target.id === "viewer-crop" && !isFullPhoto(p.cropDraft);
+    p.cropDrag = {
+      mode: handle ? "resize" : inside ? "move" : "draw",
+      handle: handle || "",
+      startX: e.clientX - rect.left,
+      startY: e.clientY - rect.top,
+      origin: p.cropDraft,
+      view: imageRectToStage(p.cropDraft),
+    };
+    stage.setPointerCapture(e.pointerId);
+  }
+
+  function moveCropDrag(e) {
+    const p = state.viewerPhoto;
+    const d = p.cropDrag;
+    if (!d) return;
+    const img = $("viewer-img");
+    const nw = img.naturalWidth;
+    const nh = img.naturalHeight;
+    const rect = $("viewer-stage").getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+
+    if (d.mode === "move") {
+      const from = stageToImage(d.startX, d.startY);
+      const to = stageToImage(x, y);
+      const o = d.origin;
+      p.cropDraft = {
+        ...o,
+        x: clamp(Math.round(o.x + to.x - from.x), 0, nw - o.width),
+        y: clamp(Math.round(o.y + to.y - from.y), 0, nh - o.height),
+      };
+    } else {
+      let { left, top, right, bottom } = d.view;
+      if (d.mode === "draw") {
+        if (Math.hypot(x - d.startX, y - d.startY) < 4) return;
+        [left, top, right, bottom] = [d.startX, d.startY, x, y];
+      } else {
+        if (d.handle.includes("w")) left = x;
+        if (d.handle.includes("e")) right = x;
+        if (d.handle.includes("n")) top = y;
+        if (d.handle.includes("s")) bottom = y;
+      }
+      const a = stageToImage(left, top);
+      const b = stageToImage(right, bottom);
+      const x0 = clamp(Math.round(Math.min(a.x, b.x)), 0, nw - 1);
+      const y0 = clamp(Math.round(Math.min(a.y, b.y)), 0, nh - 1);
+      p.cropDraft = {
+        x: x0,
+        y: y0,
+        width: clamp(Math.round(Math.max(a.x, b.x)), x0 + 1, nw) - x0,
+        height: clamp(Math.round(Math.max(a.y, b.y)), y0 + 1, nh) - y0,
+      };
+    }
+    positionCropBox();
+  }
+
+  async function savePhotoCopy() {
+    const desc = state.viewerDesc;
+    const p = state.viewerPhoto;
+    const btn = $("vt-photo-save");
+    if (desc?.kind !== "image" || !invoke || btn.disabled) return null;
+    const reqId = state.viewerReqId;
+    const area = p.cropping ? p.cropDraft : p.crop;
+    const edit = photoEditKey();
+    btn.disabled = true;
+    try {
+      const res = await invoke("transform_image_cmd", {
+        path: desc.path,
+        target: null,
+        quality: 92,
+        maxSide: 0,
+        background: "#ffffff",
+        rotate: p.rot,
+        flipH: p.flipH,
+        flipV: false,
+        crop: area && !isFullPhoto(area) ? area : null,
+        outputDir: null,
+        overwrite: false,
+      });
+      if (!res.ok) throw res.error || t("No se pudo guardar la copia.");
+      showToast(t("Copia guardada: {path}", { path: res.output }), "ok");
+      if (state.viewerReqId === reqId) {
+        p.savedEdit = edit;
+        updateViewerToolbar();
+        state.viewerSiblings = { kind: null, index: 0, items: [] };
+        loadViewerSiblings(desc, reqId);
+      }
+      return res;
+    } catch (err) {
+      showToast(String(err), "err");
+      return null;
+    } finally {
+      btn.disabled = false;
+    }
   }
 
   // ----- Reproductor de audio nativo estilo Untitled -----
@@ -1948,7 +2778,8 @@
     }
     a.peaks = generateFallbackWaveform(`${desc.name}|${desc.size}`, 320);
     a.peaksReal = false;
-    $("audio-wave-status").textContent = desc.size > 25 * 1024 * 1024 ? "Onda estimada (>25 MB)" : "";
+    a.waveStatus = () => (desc.size > 25 * 1024 * 1024 ? t("Onda estimada (>25 MB)") : "");
+    $("audio-wave-status").textContent = a.waveStatus();
     drawAudioWaveform();
 
     if (!desc.media_url || desc.size > 25 * 1024 * 1024) return;
@@ -1994,7 +2825,8 @@
       }
       a.peaks = peaks;
       a.peaksReal = true;
-      $("audio-wave-status").textContent = `${decoded.sampleRate / 1000} kHz · ${channels === 1 ? "Mono" : "Estéreo"}`;
+      a.waveStatus = () => `${decoded.sampleRate / 1000} kHz · ${channels === 1 ? "Mono" : t("Estéreo")}`;
+      $("audio-wave-status").textContent = a.waveStatus();
       drawAudioWaveform();
     } catch (_) {
       // Fallback determinista ya está dibujado.
@@ -2095,7 +2927,7 @@
     $("audio-time-dur").textContent = dur > 0 ? formatClock(dur) : "00:00";
 
     const sp = state.viewerAudio.speeds[state.viewerAudio.speedIdx];
-    $("audio-speed-btn").textContent = `${String(sp).replace(".", ",")}×`;
+    $("audio-speed-btn").textContent = `${decimal(sp)}×`;
     $("audio-shuffle-btn").setAttribute("aria-pressed", state.viewerAudio.shuffle ? "true" : "false");
     $("audio-repeat-btn").setAttribute("aria-pressed", state.viewerAudio.repeat !== "off" ? "true" : "false");
     $("audio-repeat-one").hidden = state.viewerAudio.repeat !== "one";
@@ -2178,7 +3010,7 @@
     const step = 1 / fps;
     const dur = Number.isFinite(vidEl.duration) ? vidEl.duration : Infinity;
     vidEl.currentTime = clamp((vidEl.currentTime || 0) + dir * step, 0, dur);
-    showViewerHud(`${dir > 0 ? "+1" : "−1"} fotograma · ${formatClock(vidEl.currentTime)}`);
+    showViewerHud(t("{d} fotograma · {time}", { d: dir > 0 ? "+1" : "−1", time: formatClock(vidEl.currentTime) }));
   }
 
   // ----- Lector de PDF integrado 100 % Rust puro (hayro) -----
@@ -2201,10 +3033,8 @@
     }
     img.style.width = `${Math.round(pdf.baseW * pdf.scale)}px`;
     img.style.height = `${Math.round(pdf.baseH * pdf.scale)}px`;
+    positionSignBox();
     updateViewerToolbar();
-    if (state.viewerDesc) {
-      $("viewer-info").textContent = `Pág. ${pdf.page}/${pdf.pageCount} · ${Math.round(pdf.scale * 100)}% · ${formatBytes(state.viewerDesc.size)}`;
-    }
   }
 
   function schedulePdfSharpRerender() {
@@ -2315,7 +3145,7 @@
     state.viewerPdf.darkPaper = !state.viewerPdf.darkPaper;
     $("viewer-pdf-wrap").classList.toggle("pdf-dark", state.viewerPdf.darkPaper);
     updateViewerToolbar();
-    showViewerHud(state.viewerPdf.darkPaper ? "PDF: oscuro invertido" : "PDF: papel claro");
+    showViewerHud(state.viewerPdf.darkPaper ? t("PDF: oscuro invertido") : t("PDF: papel claro"));
   }
 
   function highlightActivePdfThumb() {
@@ -2348,8 +3178,8 @@
       const act = i === pdf.page ? " active" : "";
       const thumbUrl = pdfPageUrl(i, 0.32);
       html += `
-        <button class="pdf-thumb-item${act}" data-pdf-thumb="${i}" type="button" title="Ir a página ${i}">
-          <img class="pdf-thumb-img" loading="lazy" decoding="async" src="${escapeHtml(thumbUrl)}" alt="Página ${i}" />
+        <button class="pdf-thumb-item${act}" data-pdf-thumb="${i}" type="button" title="${t("Ir a página {n}", { n: i })}">
+          <img class="pdf-thumb-img" loading="lazy" decoding="async" src="${escapeHtml(thumbUrl)}" alt="${t("Página {n}", { n: i })}" />
           <span class="pdf-thumb-num mono">${i}</span>
         </button>`;
     }
@@ -2398,7 +3228,7 @@
       .map((h, i) => `
         <li>
           <button class="pdf-search-hit${i === pdf.searchIdx ? " active" : ""}" data-pdf-hit="${i}" type="button">
-            <span class="pdf-search-hit-page mono">Pág. ${h.page} · ${h.count} coinc.</span>
+            <span class="pdf-search-hit-page mono">${t("Pág. {page} · {n} coinc.", { page: h.page, n: h.count })}</span>
             <span class="pdf-search-hit-snip">${escapeHtml(h.snippet)}</span>
           </button>
         </li>`)
@@ -2424,7 +3254,7 @@
       if (pdf.searchHits.length) {
         await renderPdfPage(pdf.searchHits[0].page);
       } else {
-        showViewerHud("Sin coincidencias en el PDF");
+        showViewerHud(t("Sin coincidencias en el PDF"));
       }
       return pdf.searchHits;
     } catch (err) {
@@ -2451,10 +3281,269 @@
         scale: 2.0,
         output: null,
       });
-      showToast(`Página ${pdf.page} exportada a PNG`, "ok");
-      showViewerHud(`PNG guardado: ${tabDisplayTitle(out)}`);
+      showToast(t("PNG guardado: {name}", { name: tabDisplayTitle(out) }), "ok");
     } catch (err) {
       showToast(String(err), "err");
+    }
+  }
+
+  async function copyPdfPageText() {
+    const pdf = state.viewerPdf;
+    if (!pdf.path || !invoke) return null;
+    try {
+      const text = (await invoke("extract_pdf_text", { path: pdf.path, page: pdf.page })) || "";
+      if (!text.trim()) {
+        showToast(t("Esta página no contiene texto seleccionable."));
+        return "";
+      }
+      if (await copyPlainText(text)) {
+        showToast(t("Texto copiado: {n} caracteres", { n: [...text].length.toLocaleString(state.lang) }), "ok");
+      } else {
+        showToast(t("No se pudo copiar el texto."), "err");
+      }
+      return text;
+    } catch (err) {
+      showToast(String(err), "err");
+      return null;
+    }
+  }
+
+  // ----- Firma: lienzo -----
+  const SIGN_MAX_W = 600; // ancho máximo del RGBA que viaja por IPC
+
+  function drawSignStroke(ctx, stroke) {
+    const pts = stroke.points;
+    ctx.strokeStyle = stroke.ink;
+    ctx.fillStyle = stroke.ink;
+    ctx.lineWidth = stroke.pen;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    if (pts.length === 1) {
+      ctx.arc(pts[0].x, pts[0].y, stroke.pen / 2, 0, Math.PI * 2);
+      ctx.fill();
+      return;
+    }
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length - 1; i++) {
+      ctx.quadraticCurveTo(pts[i].x, pts[i].y, (pts[i].x + pts[i + 1].x) / 2, (pts[i].y + pts[i + 1].y) / 2);
+    }
+    const last = pts[pts.length - 1];
+    ctx.lineTo(last.x, last.y);
+    ctx.stroke();
+  }
+
+  function redrawSignCanvas() {
+    const s = state.sign;
+    const canvas = $("sign-canvas");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (s.image) {
+      const k = Math.min(canvas.width / s.image.width, canvas.height / s.image.height);
+      const w = s.image.width * k;
+      const h = s.image.height * k;
+      ctx.drawImage(s.image, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
+    }
+    s.strokes.forEach((stroke) => drawSignStroke(ctx, stroke));
+    $("sign-place").disabled = !s.image && !s.strokes.length;
+  }
+
+  // Prepara la imagen cargada; con «Quitar fondo blanco», el papel claro pasa a transparente.
+  function prepareSignImage() {
+    const s = state.sign;
+    if (!s.bitmap) return;
+    const k = Math.min(1, $("sign-canvas").width / s.bitmap.width);
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(s.bitmap.width * k));
+    c.height = Math.max(1, Math.round(s.bitmap.height * k));
+    const ctx = c.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(s.bitmap, 0, 0, c.width, c.height);
+    if ($("sign-remove-white").checked) {
+      const img = ctx.getImageData(0, 0, c.width, c.height);
+      const d = img.data;
+      for (let i = 0; i < d.length; i += 4) {
+        const light = Math.min(d[i], d[i + 1], d[i + 2]);
+        d[i + 3] *= clamp((240 - light) / 60, 0, 1);
+      }
+      ctx.putImageData(img, 0, 0);
+    }
+    s.image = c;
+  }
+
+  async function loadSignImage(file) {
+    if (!file) return;
+    try {
+      state.sign.bitmap = await createImageBitmap(file);
+      prepareSignImage();
+      redrawSignCanvas();
+    } catch (_) {
+      showToast(t("No se pudo leer esa imagen."), "err");
+    }
+  }
+
+  function clearSignCanvas() {
+    Object.assign(state.sign, { strokes: [], active: null, bitmap: null, image: null });
+    redrawSignCanvas();
+  }
+
+  function openSignModal() {
+    if (state.viewerDesc?.kind !== "pdf") return;
+    endSignPlacement();
+    redrawSignCanvas();
+    $("pdf-sign-backdrop").hidden = false;
+  }
+
+  function closeSignModal() {
+    $("pdf-sign-backdrop").hidden = true;
+  }
+
+  // Recorta el lienzo a la zona con tinta y limita su ancho.
+  function trimmedSignature() {
+    const src = $("sign-canvas");
+    const { width: w, height: h } = src;
+    const data = src.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, w, h).data;
+    let x0 = w, y0 = h, x1 = -1, y1 = -1;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (data[(y * w + x) * 4 + 3] < 8) continue;
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        y1 = y;
+      }
+    }
+    if (x1 < 0) return null;
+    const cw = x1 - x0 + 1;
+    const ch = y1 - y0 + 1;
+    const k = Math.min(1, SIGN_MAX_W / cw);
+    const out = document.createElement("canvas");
+    out.width = Math.max(1, Math.round(cw * k));
+    out.height = Math.max(1, Math.round(ch * k));
+    const ctx = out.getContext("2d", { willReadFrequently: true });
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(src, x0, y0, cw, ch, 0, 0, out.width, out.height);
+    return out;
+  }
+
+  // ----- Firma: colocación sobre la página -----
+  // Alto normalizado que conserva la proporción de la firma en la página actual.
+  function signHeightFor(width) {
+    const { baseW, baseH } = state.viewerPdf;
+    const { stamp } = state.sign;
+    return (width * baseW * stamp.height) / (stamp.width * baseH);
+  }
+
+  function fitSignRect(rect) {
+    const width = Math.min(clamp(rect.width, 0.03, 1), 1 / signHeightFor(1));
+    const height = signHeightFor(width);
+    return { x: clamp(rect.x, 0, 1 - width), y: clamp(rect.y, 0, 1 - height), width, height };
+  }
+
+  function positionSignBox() {
+    const s = state.sign;
+    if (!s.placing) return;
+    s.rect = fitSignRect(s.rect);
+    const box = $("pdf-sign-box");
+    box.style.left = `${s.rect.x * 100}%`;
+    box.style.top = `${s.rect.y * 100}%`;
+    box.style.width = `${s.rect.width * 100}%`;
+    box.style.height = `${s.rect.height * 100}%`;
+  }
+
+  function startSignPlacement() {
+    const s = state.sign;
+    const stamp = trimmedSignature();
+    if (!stamp || state.viewerDesc?.kind !== "pdf" || !state.viewerPdf.baseW) return;
+    closeSignModal();
+    s.stamp = stamp;
+    s.placing = true;
+    $("pdf-sign-img").src = stamp.toDataURL();
+    // Abajo a la derecha, pero dentro de lo que se ve si la página está ampliada
+    const page = $("viewer-pdf-img").getBoundingClientRect();
+    const view = $("pdf-canvas-wrap").getBoundingClientRect();
+    const start = fitSignRect({ x: 0, y: 0, width: 0.3 });
+    const right = clamp((view.right - page.left) / page.width, 0, 0.92);
+    const bottom = clamp((view.bottom - page.top - 60) / page.height, 0, 0.92);
+    s.rect = { ...start, x: right - start.width, y: bottom - start.height };
+    $("pdf-sign-box").hidden = false;
+    $("pdf-sign-bar").hidden = false;
+    positionSignBox();
+    updateViewerToolbar();
+  }
+
+  function endSignPlacement() {
+    const s = state.sign;
+    s.placing = false;
+    s.drag = null;
+    $("pdf-sign-box").hidden = true;
+    $("pdf-sign-bar").hidden = true;
+    updateViewerToolbar();
+  }
+
+  function beginSignDrag(e) {
+    if (e.button !== 0 || !state.sign.placing) return;
+    e.preventDefault();
+    e.stopPropagation();
+    state.sign.drag = {
+      resize: e.target.id === "pdf-sign-handle",
+      x: e.clientX,
+      y: e.clientY,
+      rect: state.sign.rect,
+    };
+    $("pdf-sign-box").setPointerCapture(e.pointerId);
+  }
+
+  function moveSignDrag(e) {
+    const s = state.sign;
+    if (!s.drag) return;
+    const page = $("viewer-pdf-img").getBoundingClientRect();
+    const dx = (e.clientX - s.drag.x) / page.width;
+    const dy = (e.clientY - s.drag.y) / page.height;
+    const o = s.drag.rect;
+    if (s.drag.resize) {
+      // Manda el eje que más crece y la esquina superior izquierda no se mueve
+      const grow = Math.max((o.width + dx) / o.width, (o.height + dy) / o.height);
+      const limit = Math.min((1 - o.x) / o.width, (1 - o.y) / o.height);
+      s.rect = { ...o, width: o.width * Math.min(grow, limit) };
+    } else {
+      s.rect = { ...o, x: o.x + dx, y: o.y + dy };
+    }
+    positionSignBox();
+  }
+
+  async function saveSignedPdf() {
+    const s = state.sign;
+    const pdf = state.viewerPdf;
+    if (!s.placing || s.saving || !invoke) return null;
+    const reqId = state.viewerReqId;
+    const page = pdf.page;
+    const { width, height } = s.stamp;
+    const pixels = s.stamp.getContext("2d").getImageData(0, 0, width, height).data;
+    s.saving = true;
+    $("pdf-sign-save").disabled = true;
+    try {
+      const res = await invoke("pdf_sign_cmd", {
+        path: pdf.path,
+        page,
+        rgba: Array.from(pixels),
+        imgWidth: width,
+        imgHeight: height,
+        rect: { ...s.rect },
+        output: null,
+      });
+      showToast(t("PDF firmado: {path}", { path: res.output }), "ok");
+      if (state.viewerReqId === reqId) {
+        endSignPlacement();
+        await openInViewer(res.output);
+        if (page > 1 && state.viewerDesc?.path === res.output) await renderPdfPage(page);
+      }
+      return res;
+    } catch (err) {
+      showToast(String(err), "err");
+      return null;
+    } finally {
+      s.saving = false;
+      $("pdf-sign-save").disabled = false;
     }
   }
 
@@ -2505,6 +3594,10 @@
   // El segundo callback llega después de la composición del primer frame.
   const painted = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 
+  function renderCloudMessage() {
+    $("viewer-cloud-msg").textContent = t("«{name}» está solo en OneDrive. Navaja no lo descarga para enseñarlo.", { name: state.viewerDesc.name });
+  }
+
   async function openInViewer(pathOrDescriptor, initial = false) {
     const reqId = ++state.viewerReqId;
     state.viewerPlan = null;
@@ -2541,6 +3634,7 @@
     imgEl.style.width = "";
     imgEl.style.height = "";
     imgEl.style.transform = "";
+    imgEl.style.clipPath = "";
     gridEl.hidden = true;
     vidEl.hidden = true;
     audWrap.hidden = true;
@@ -2554,6 +3648,12 @@
     p.panX = 0;
     p.panY = 0;
     p.rot = 0;
+    p.flipH = false;
+    p.crop = null;
+    p.savedEdit = "";
+    closeCropUi();
+    closeSignModal();
+    endSignPlacement();
     p.fitMode = true;
     p.panning = false;
     p.hoverPixel = null;
@@ -2569,7 +3669,7 @@
 
     state.viewerDesc = desc;
     $("viewer-path").textContent = desc.path;
-    $("viewer-info").textContent = `${formatBytes(desc.size)} · v:${desc.size}:${desc.mtime_ms}`;
+    $("viewer-info").textContent = formatBytes(desc.size);
     setView("viewer");
     if (desc.kind !== "audio" && desc.kind !== "video") {
       state.viewerQueueOpen = false;
@@ -2579,7 +3679,7 @@
 
     if (desc.cloud_only) {
       cloudEl.hidden = false;
-      $("viewer-cloud-msg").textContent = `«${desc.name}» está solo en la nube (OneDrive CLOUD_ONLY). Navaja no lo descarga para vista previa.`;
+      renderCloudMessage();
       updateTopbar();
       return desc;
     }
@@ -2803,11 +3903,7 @@
   async function sendSelectedToConvert() {
     const tab = activeTab();
     const paths = getSelectedEntries(tab)
-      .filter((e) => !e.is_dir && (
-        e.kind === "image" ||
-        e.kind === "video" ||
-        ["csv", "tsv", "json", "md", "markdown", "html", "htm", "txt", "zip"].includes(e.ext)
-      ))
+      .filter(isConvertible)
       .map((e) => e.full_path);
     if (!paths.length) return;
     setView("convert");
@@ -2827,14 +3923,30 @@
   // ========= CONVERTIR =========
   function currentTargetLabel() {
     if (state.mode === "image") return state.imageFormat.toUpperCase();
+    if (state.mode === "audio") return state.audioFormat.toUpperCase();
     if (state.mode === "data") return state.dataFormat.toUpperCase();
     if (state.mode === "doc") return state.docFormat.toUpperCase();
-    if (state.mode === "zip") return state.zipOp === "extract" ? "EXTRAER" : "ZIP";
+    if (state.mode === "zip") return state.zipOp === "extract" ? t("EXTRAER") : "ZIP";
     const custom = $("vid-custom-mb").value.trim();
     const limitLabel = custom ? `${custom} MB` : state.videoPreset.toUpperCase();
     return state.videoFormat === "mp4"
       ? limitLabel
       : `${state.videoFormat.toUpperCase()} · ${limitLabel}`;
+  }
+
+  // Entradas que admite cada modo, para la zona vacía
+  const MODE_INPUTS = {
+    image: "PNG · JPG · HEIC · AVIF · WEBP · BMP · GIF · TIFF · ICO · TGA · QOI",
+    video: "MP4 · MOV · MKV · AVI · WEBM · M4V · TS",
+    audio: "MP3 · M4A · WAV · FLAC · OGG · OPUS · AAC · WMA · MP4 · MOV · MKV",
+    data: "CSV · TSV · JSON · XLSX · XLS · ODS",
+    doc: "MD · HTML · TXT",
+  };
+
+  // La calidad solo cuenta en JPG; el color de fondo, en los formatos sin transparencia.
+  function updateImageOptions() {
+    $("img-quality-section").hidden = state.imageFormat !== "jpg";
+    $("img-bg-section").hidden = !["jpg", "bmp"].includes(state.imageFormat);
   }
 
   function setMode(mode) {
@@ -2844,22 +3956,49 @@
     });
     $("inspector-image").hidden = mode !== "image";
     $("inspector-video").hidden = mode !== "video";
+    $("inspector-audio").hidden = mode !== "audio";
     $("inspector-data").hidden = mode !== "data";
     $("inspector-doc").hidden = mode !== "doc";
     $("inspector-zip").hidden = mode !== "zip";
-    $("run-action-btn").textContent =
-      mode === "image" ? "Convertir lote" :
-      mode === "video" ? "Encoger vídeo" :
-      mode === "data" ? "Convertir datos" :
-      mode === "doc" ? "Convertir documentos" :
-      state.zipOp === "extract" ? "Extraer ZIP" : "Crear ZIP";
-    if (mode === "video" && !state.capabilitiesLoaded) {
+    updateRunLabel();
+    if ((mode === "video" || mode === "audio") && !state.capabilitiesLoaded) {
       loadSystemStatus();
     }
-    if (mode === "video" && state.system) {
-      $("ffmpeg-missing-banner").hidden = !!state.system.ffmpeg;
-    }
     renderQueue();
+  }
+
+  function updateRunLabel() {
+    const mode = state.mode;
+    $("run-action-btn").textContent = t(
+      mode === "image" ? "Convertir imágenes" :
+      mode === "video" ? "Encoger vídeo" :
+      mode === "audio" ? "Convertir audio" :
+      mode === "data" ? "Convertir datos" :
+      mode === "doc" ? "Convertir documentos" :
+      state.zipOp === "extract" ? "Extraer ZIP" : "Crear ZIP"
+    );
+  }
+
+  function updateAudioBitrate() {
+    const lossless = ["wav", "flac"].includes(state.audioFormat);
+    document.querySelectorAll("#audio-bitrate-segmented .seg").forEach((b) => {
+      b.classList.toggle("active", !lossless && Number(b.dataset.kbps) === state.audioBitrate);
+      b.disabled = lossless;
+    });
+    $("audio-bitrate-note").hidden = !lossless;
+  }
+
+  function queueMeta(item) {
+    if (item.image) return `${item.image.width}×${item.image.height} · ${item.human_size}`;
+    if (item.video) {
+      const v = item.video;
+      return `${v.width}×${v.height} · ${v.fps.toFixed(0)} fps · ${decimal(v.duration_secs.toFixed(1))} s · ${item.human_size}${v.is_hdr ? " · HDR" : ""}`;
+    }
+    if (item.table) return `${t("{rows} filas × {cols} col.", { rows: item.table.rows, cols: item.table.columns })} · ${item.human_size}`;
+    if (item.kind === "audio" && Number(item.ffprobe?.format?.duration) > 0) {
+      return `${formatClock(Number(item.ffprobe.format.duration))} · ${item.human_size}`;
+    }
+    return item.error || item.human_size;
   }
 
   async function addFilesToQueue(rawPaths) {
@@ -2876,34 +4015,20 @@
       return true;
     });
     if (!fresh.length) {
-      showToast("Esos archivos ya están en el lote.");
+      showToast(t("Esos archivos ya están en el lote."));
       return;
     }
 
     try {
       const probed = await invoke("probe_files", { paths: fresh });
-      let sawVideo = false;
-      let sawImage = false;
-      let sawData = false;
-      let sawDoc = false;
-      let sawZip = false;
+      const families = new Set();
+      // En modo Audio un vídeo aporta su pista de sonido: no se cambia de modo por él
+      const keepAudio = state.mode === "audio"
+        && (state.modePicked === "audio" || state.queue.some((q) => q.kind === "audio"));
       for (const item of probed) {
         if (state.queue.some(q => q.path.toLowerCase() === item.path.toLowerCase())) continue;
-        const ext = (item.ext || "").toLowerCase();
-        if (item.kind === "video") sawVideo = true;
-        else if (item.kind === "image") sawImage = true;
-        else if (["csv", "tsv", "json"].includes(ext)) sawData = true;
-        else if (["md", "markdown", "html", "htm", "txt"].includes(ext)) sawDoc = true;
-        else if (ext === "zip") sawZip = true;
-
-        let meta = item.human_size;
-        if (item.image) meta = `${item.image.width}×${item.image.height} · ${item.human_size}`;
-        else if (item.video) {
-          const v = item.video;
-          meta = `${v.width}×${v.height} · ${v.fps.toFixed(0)} fps · ${v.duration_secs.toFixed(1)} s · ${item.human_size}${v.is_hdr ? " · HDR" : ""}`;
-        } else if (item.table) {
-          meta = `${item.table.rows} filas × ${item.table.columns} col. · ${item.human_size}`;
-        } else if (item.error) meta = item.error;
+        const family = convertFamily(item.kind, item.ext);
+        if (family) families.add(family);
 
         state.queue.push({
           path: item.path,
@@ -2911,23 +4036,21 @@
           ext: item.ext || "?",
           kind: item.kind,
           size: item.size,
-          humanSize: item.human_size,
-          meta,
+          meta: () => queueMeta(item),
           status: item.error ? "error" : "idle",
           output: null,
           detail: item.error || "",
         });
       }
-      if (sawVideo && !sawImage && !sawData && !sawDoc && !sawZip) setMode("video");
-      else if (sawImage && !sawVideo && !sawData && !sawDoc && !sawZip) setMode("image");
-      else if (sawData && !sawImage && !sawVideo && !sawDoc && !sawZip) setMode("data");
-      else if (sawDoc && !sawImage && !sawVideo && !sawData && !sawZip) setMode("doc");
-      else if (sawZip && !sawImage && !sawVideo && !sawData && !sawDoc) {
-        state.zipOp = "extract";
-        document.querySelectorAll("#zip-op-segmented .seg").forEach((b) => {
-          b.classList.toggle("active", b.dataset.zipop === state.zipOp);
-        });
-        setMode("zip");
+      const [only] = families;
+      if (families.size === 1 && !(only === "video" && keepAudio)) {
+        if (only === "zip") {
+          state.zipOp = "extract";
+          document.querySelectorAll("#zip-op-segmented .seg").forEach((b) => {
+            b.classList.toggle("active", b.dataset.zipop === state.zipOp);
+          });
+        }
+        setMode(only);
       }
       renderQueue();
     } catch (err) {
@@ -2939,6 +4062,8 @@
     const empty = state.queue.length === 0;
     $("empty-spec").hidden = !empty;
     $("queue-list").hidden = empty;
+    $("empty-formats").textContent = MODE_INPUTS[state.mode]
+      || (state.zipOp === "extract" ? "ZIP" : t("Cualquier archivo o carpeta"));
     $("clear-queue-btn").disabled = empty || state.busy;
     $("run-action-btn").disabled = empty || state.busy;
 
@@ -2953,10 +4078,12 @@
         const metaClass =
           item.status === "done" ? "row-meta mono ok" :
           item.status === "error" ? "row-meta err" : "row-meta mono";
-        const metaText = item.detail || item.meta;
+        // Los textos traducibles llegan como función para seguir al idioma activo
+        const detail = item.detail || item.meta;
+        const metaText = typeof detail === "function" ? detail() : detail;
         const outBtns = item.output
-          ? `<button class="icon-btn" data-copy-idx="${idx}" type="button">Copiar</button>
-             <button class="icon-btn" data-reveal-idx="${idx}" type="button">Ver</button>`
+          ? `<button class="icon-btn" data-copy-idx="${idx}" type="button">${t("Copiar")}</button>
+             <button class="icon-btn" data-reveal-idx="${idx}" type="button">${t("Ver")}</button>`
           : "";
         return `
           <li class="queue-row">
@@ -2966,11 +4093,11 @@
               <div class="${metaClass}" title="${escapeHtml(metaText)}">${escapeHtml(metaText)}</div>
             </div>
             <div class="${tagClass}">
-              <span class="tag-text">${escapeHtml(item.ext.toUpperCase())} → ${escapeHtml(target)}</span>
+              <span class="tag-text">${escapeHtml(item.ext.toUpperCase())} → ${escapeHtml(item.status === "idle" ? target : item.target || target)}</span>
             </div>
             <div class="row-actions">
               ${outBtns}
-              <button class="icon-btn" data-remove-idx="${idx}" type="button" ${state.busy ? "disabled" : ""}>Quitar</button>
+              <button class="icon-btn" data-remove-idx="${idx}" type="button" ${state.busy ? "disabled" : ""}>${t("Quitar")}</button>
             </div>
           </li>`;
       })
@@ -2979,59 +4106,110 @@
 
   function startBatchProgress(label) {
     clearInterval(state.batchTimerId);
-    state.batchStartedAt = performance.now();
+    const startedAt = performance.now();
     state.lastOutputs = [];
+    state.batchResult = null;
+    for (const id of ["batch-summary", "batch-timing", "conv-open-dir-btn", "conv-copy-all-btn"]) $(id).hidden = true;
     $("convert-progress-bar").hidden = false;
-    $("conv-prog-fill").style.width = "18%";
-    $("conv-copy-all-btn").hidden = true;
-    $("conv-prog-text").textContent = `${label} · 0,0 s`;
-    state.batchTimerId = setInterval(() => {
-      const sec = ((performance.now() - state.batchStartedAt) / 1000).toFixed(1).replace(".", ",");
-      const curW = parseFloat($("conv-prog-fill").style.width) || 18;
-      $("conv-prog-fill").style.width = `${Math.min(92, curW + 4)}%`;
-      $("conv-prog-text").textContent = `${label} · ${sec} s`;
-    }, 180);
+    $("convert-progress-bar").classList.add("running");
+    const tick = () => {
+      $("conv-prog-text").textContent = `${t(label)} · ${decimal(((performance.now() - startedAt) / 1000).toFixed(1))} s`;
+    };
+    tick();
+    state.batchTimerId = setInterval(tick, 180);
   }
 
-  function finishBatchProgress(totalIn, totalOut, outputs, elapsedMs) {
+  // result: { ok, ms, summary(), message(), outputs, bytesIn, bytesOut } o { ok: false, error }
+  function finishBatchProgress(result) {
     clearInterval(state.batchTimerId);
     state.batchTimerId = 0;
-    state.lastOutputs = outputs;
-    $("conv-prog-fill").style.width = "100%";
-    let savings = "";
-    if (totalIn > 0 && totalOut > 0) {
-      const diff = totalIn - totalOut;
-      const pct = Math.round((Math.abs(diff) / totalIn) * 100);
-      savings = diff >= 0
-        ? ` · ${formatBytes(totalIn)} → ${formatBytes(totalOut)} (−${pct}%)`
-        : ` · ${formatBytes(totalIn)} → ${formatBytes(totalOut)} (+${pct}%)`;
-    }
-    $("conv-prog-text").textContent = `Completado en ${formatMs(elapsedMs)}${savings}`;
-    $("conv-copy-all-btn").hidden = outputs.length === 0;
+    state.batchResult = result;
+    state.lastOutputs = result.outputs || [];
+    renderBatchResult();
+    // La barra ya cuenta el resultado: el aviso solo hace falta fuera de esta vista
+    if (result.error) showToast(result.error, "err");
+    else if (state.view !== "convert") showToast(result.message(), result.ok ? "ok" : "err");
   }
+
+  function renderBatchResult() {
+    const r = state.batchResult;
+    if (!r) return;
+    $("convert-progress-bar").classList.remove("running");
+    const badge = $("batch-summary");
+    badge.hidden = !!r.error;
+    badge.className = `badge ${r.ok ? "ok" : "err"}`;
+    $("batch-timing").hidden = !!r.error;
+    if (r.error) {
+      $("conv-prog-text").textContent = r.error;
+      return;
+    }
+    badge.textContent = r.summary();
+    $("batch-timing").textContent = formatMs(r.ms);
+    let savings = "";
+    if (r.bytesIn > 0 && r.bytesOut > 0) {
+      const pct = Math.round((1 - r.bytesOut / r.bytesIn) * 100);
+      savings = `${formatBytes(r.bytesIn)} → ${formatBytes(r.bytesOut)}`;
+      if (pct) savings += ` · ${t(pct > 0 ? "{n} % menos" : "{n} % más", { n: Math.abs(pct) })}`;
+    }
+    $("conv-prog-text").textContent = savings;
+    $("conv-open-dir-btn").hidden = $("conv-copy-all-btn").hidden = !r.outputs.length;
+  }
+
+  // Pasa a la cola el resultado por archivo y suma lo que hace falta para el resumen.
+  function collectBatchItems(items, failText, extra = () => "") {
+    const sum = { bytesIn: 0, bytesOut: 0, outputs: [], done: 0, total: items.length };
+    items.forEach((r, i) => {
+      const item = state.queue[i];
+      if (!item) return;
+      if (r.status !== "done") {
+        item.status = "error";
+        item.detail = r.error || (() => t(failText));
+        return;
+      }
+      item.status = "done";
+      item.output = r.output;
+      item.detail = () => `${formatBytes(r.input_bytes)} → ${formatBytes(r.output_bytes)}${extra(r)}`;
+      if (r.output) sum.outputs.push(r.output);
+      sum.bytesIn += r.input_bytes || 0;
+      sum.bytesOut += r.output_bytes || 0;
+      sum.done++;
+    });
+    return sum;
+  }
+
+  const BATCH_LABELS = {
+    image: "Convirtiendo imágenes",
+    video: "Encogiendo vídeo",
+    audio: "Convirtiendo audio",
+    data: "Convirtiendo datos",
+    doc: "Convirtiendo documentos",
+  };
 
   async function runActiveBatch() {
     if (state.busy || !state.queue.length) return;
     state.busy = true;
-    const runningLabel =
-      state.mode === "image" ? "Convirtiendo imágenes (SIMD)" :
-      state.mode === "video" ? "Encogiendo vídeo" :
-      state.mode === "data" ? "Convirtiendo datos" :
-      state.mode === "doc" ? "Convirtiendo documentos" :
-      state.zipOp === "extract" ? "Extrayendo ZIP" : "Creando ZIP";
+    const mode = state.mode;
+    const runningLabel = BATCH_LABELS[mode] || (state.zipOp === "extract" ? "Extrayendo ZIP" : "Creando ZIP");
+    const target = currentTargetLabel();
     state.queue.forEach((item) => {
       item.status = "running";
-      item.detail = `${runningLabel}...`;
+      item.target = target;
+      item.output = null;
+      item.detail = () => `${t(runningLabel)}...`;
     });
-    $("batch-timing").hidden = true;
-    $("batch-summary").hidden = true;
     startBatchProgress(runningLabel);
     renderQueue();
 
     const paths = state.queue.map((q) => q.path);
     try {
-      if (state.mode === "image") {
-        const res = await invoke("convert_images", {
+      if (mode === "zip") {
+        await runZipBatch(paths);
+        return;
+      }
+      let res;
+      let sum;
+      if (mode === "image") {
+        res = await invoke("convert_images", {
           paths,
           format: state.imageFormat,
           quality: Number($("img-quality").value) || 85,
@@ -3040,174 +4218,103 @@
           outputDir: $("img-outdir").value.trim() || null,
           overwrite: $("img-overwrite").checked,
         });
-        let totalIn = 0;
-        let totalOut = 0;
-        const outputs = [];
-        res.items.forEach((r, i) => {
-          const item = state.queue[i];
-          if (!item) return;
-          if (r.status === "done") {
-            item.status = "done";
-            item.output = r.output;
-            if (r.output) outputs.push(r.output);
-            totalIn += r.input_bytes || 0;
-            totalOut += r.output_bytes || 0;
-            const pct = r.input_bytes ? Math.round(((r.output_bytes ?? 0) / r.input_bytes) * 100) : 100;
-            item.detail = `${formatBytes(r.input_bytes)} → ${formatBytes(r.output_bytes)} (${pct}%)`;
-          } else {
-            item.status = "error";
-            item.detail = r.error || "Error al convertir";
-          }
-        });
-        finishBatchProgress(totalIn, totalOut, outputs, res.elapsed_ms);
-        $("batch-timing").textContent = formatMs(res.elapsed_ms);
-        $("batch-timing").hidden = false;
-        const okCount = res.items.filter((i) => i.status === "done").length;
-        $("batch-summary").textContent = `${okCount}/${res.items.length} listas`;
-        $("batch-summary").className = `badge ${res.ok ? "ok" : "err"}`;
-        $("batch-summary").hidden = false;
-        showToast(res.ok ? `Lote completado en ${formatMs(res.elapsed_ms)}` : "Lote terminado con avisos", res.ok ? "ok" : "err");
-      } else if (state.mode === "video") {
-        const presetOrMb = $("vid-custom-mb").value.trim() || state.videoPreset;
-        const res = await invoke("shrink_videos", {
+        sum = collectBatchItems(res.items, "Error al convertir");
+      } else if (mode === "video") {
+        res = await invoke("shrink_videos", {
           paths,
-          presetOrMb,
+          presetOrMb: $("vid-custom-mb").value.trim() || state.videoPreset,
           format: state.videoFormat,
           gpu: $("vid-gpu").checked,
           keepFps: $("vid-keep-fps").checked,
           outputDir: $("vid-outdir").value.trim() || null,
           autoCopy: $("vid-autocopy").checked,
         });
-        let totalIn = 0;
-        let totalOut = 0;
-        const outputs = [];
-        res.items.forEach((r, i) => {
-          const item = state.queue[i];
-          if (!item) return;
-          if (r.status === "done") {
-            item.status = "done";
-            item.output = r.output;
-            if (r.output) outputs.push(r.output);
-            totalIn += r.input_bytes || 0;
-            totalOut += r.output_bytes || 0;
-            const flags = [
-              r.fast_remux ? "remux" : r.encoder,
-              r.target_fps ? `${r.target_fps} fps` : null,
-              r.hdr_to_sdr ? "HDR→SDR" : null,
-              `${r.elapsed_ms} ms`,
-            ].filter(Boolean).join(" · ");
-            const pct = r.input_bytes ? Math.round(((r.output_bytes ?? 0) / r.input_bytes) * 100) : 100;
-            item.detail = `${formatBytes(r.input_bytes)} → ${formatBytes(r.output_bytes)} (${pct}%) · ${flags}`;
-          } else {
-            item.status = "error";
-            item.detail = r.error || "Error al encoger";
-          }
-        });
-        finishBatchProgress(totalIn, totalOut, outputs, res.elapsed_ms);
-        $("batch-timing").textContent = formatMs(res.elapsed_ms);
-        $("batch-timing").hidden = false;
-        const okCount = res.items.filter((i) => i.status === "done").length;
-        $("batch-summary").textContent = res.copied ? `${okCount}/${res.items.length} · Copiado` : `${okCount}/${res.items.length}`;
-        $("batch-summary").className = `badge ${res.ok ? "ok" : "err"}`;
-        $("batch-summary").hidden = false;
-        showToast(
-          res.copied
-            ? `Vídeo listo y copiado al portapapeles (${formatMs(res.elapsed_ms)})`
-            : res.ok
-            ? `Vídeo procesado en ${formatMs(res.elapsed_ms)}`
-            : "El lote terminó con errores",
-          res.ok ? "ok" : "err"
-        );
-      } else if (state.mode === "data" || state.mode === "doc") {
-        const isDoc = state.mode === "doc";
-        const res = await invoke("convert_data_files", {
-          paths,
-          format: isDoc ? state.docFormat : state.dataFormat,
-          kind: state.mode,
-          outputDir: $(isDoc ? "doc-outdir" : "data-outdir").value.trim() || null,
-          overwrite: $(isDoc ? "doc-overwrite" : "data-overwrite").checked,
-        });
-        let totalIn = 0;
-        let totalOut = 0;
-        const outputs = [];
-        res.items.forEach((r, i) => {
-          const item = state.queue[i];
-          if (!item) return;
-          if (r.status === "done") {
-            item.status = "done";
-            item.output = r.output;
-            if (r.output) outputs.push(r.output);
-            totalIn += r.input_bytes || 0;
-            totalOut += r.output_bytes || 0;
-            item.detail = `${formatBytes(r.input_bytes)} → ${formatBytes(r.output_bytes)}`;
-          } else {
-            item.status = "error";
-            item.detail = r.error || "Error al convertir";
-          }
-        });
-        finishBatchProgress(totalIn, totalOut, outputs, res.elapsed_ms);
-        $("batch-timing").textContent = formatMs(res.elapsed_ms);
-        $("batch-timing").hidden = false;
-        const okCount = res.items.filter((i) => i.status === "done").length;
-        $("batch-summary").textContent = `${okCount}/${res.items.length} listas`;
-        $("batch-summary").className = `badge ${res.ok ? "ok" : "err"}`;
-        $("batch-summary").hidden = false;
-        showToast(res.ok ? `Conversión completada en ${formatMs(res.elapsed_ms)}` : "Lote terminado con avisos", res.ok ? "ok" : "err");
-      } else if (state.mode === "zip") {
-        const explicitOut = $("zip-output-path").value.trim() || null;
-        if (state.zipOp === "create") {
-          const res = await invoke("zip_create_cmd", { paths, output: explicitOut });
-          state.queue.forEach((item) => {
-            item.status = "done";
-            item.output = res.output;
-            item.detail = `Empaquetado en ${tabDisplayTitle(res.output)} (${formatBytes(res.output_bytes)})`;
-          });
-          finishBatchProgress(res.input_bytes, res.output_bytes, [res.output], res.elapsed_ms);
-          $("batch-timing").textContent = formatMs(res.elapsed_ms);
-          $("batch-timing").hidden = false;
-          $("batch-summary").textContent = `${res.files} archivo(s) → ZIP`;
-          $("batch-summary").className = "badge ok";
-          $("batch-summary").hidden = false;
-          showToast(`ZIP creado (${formatBytes(res.output_bytes)}) en ${res.elapsed_ms} ms`, "ok");
-        } else {
-          const outputs = [];
-          let totalMs = 0;
-          let okCount = 0;
-          for (const item of state.queue) {
-            try {
-              const res = await invoke("zip_extract_cmd", { path: item.path, outputDir: explicitOut });
-              item.status = "done";
-              item.output = res.output_dir;
-              outputs.push(res.output_dir);
-              totalMs += res.elapsed_ms;
-              okCount++;
-              item.detail = `${res.files} archivo(s) extraídos (${formatBytes(res.bytes)})`;
-            } catch (e) {
-              item.status = "error";
-              item.detail = String(e);
-            }
-          }
-          finishBatchProgress(0, 0, outputs, totalMs);
-          $("batch-timing").textContent = formatMs(totalMs);
-          $("batch-timing").hidden = false;
-          $("batch-summary").textContent = `${okCount}/${state.queue.length} extraídos`;
-          $("batch-summary").className = `badge ${okCount === state.queue.length ? "ok" : "err"}`;
-          $("batch-summary").hidden = false;
-          showToast(`Extracción ZIP completada (${okCount}/${state.queue.length})`, okCount === state.queue.length ? "ok" : "err");
-        }
+        sum = collectBatchItems(res.items, "Error al encoger", (r) => [
+          "",
+          r.fast_remux ? "remux" : r.encoder,
+          r.target_fps ? `${r.target_fps} fps` : null,
+          r.hdr_to_sdr ? "HDR→SDR" : null,
+          formatMs(r.elapsed_ms),
+        ].filter((x) => x != null).join(" · "));
+      } else {
+        const outputDir = $(`${mode}-outdir`).value.trim() || null;
+        const overwrite = $(`${mode}-overwrite`).checked;
+        res = mode === "audio"
+          ? await invoke("convert_audio_files", {
+              paths,
+              target: state.audioFormat,
+              bitrateKbps: state.audioBitrate,
+              outputDir,
+              overwrite,
+            })
+          : await invoke("convert_data_files", {
+              paths,
+              format: mode === "doc" ? state.docFormat : state.dataFormat,
+              kind: mode,
+              outputDir,
+              overwrite,
+            });
+        sum = collectBatchItems(res.items, "Error al convertir");
       }
+      const copied = !!res.copied;
+      finishBatchProgress({
+        ...sum,
+        ok: res.ok,
+        ms: res.elapsed_ms,
+        summary: () => t(copied ? "{ok}/{total} · Copiado" : "{ok}/{total} listos", { ok: sum.done, total: sum.total }),
+        message: () => res.ok
+          ? t(copied ? "Vídeo listo y copiado al portapapeles ({time})" : "Lote completado en {time}", { time: formatMs(res.elapsed_ms) })
+          : t("Lote terminado con avisos"),
+      });
     } catch (err) {
-      clearInterval(state.batchTimerId);
-      state.batchTimerId = 0;
       state.queue.forEach((item) => {
         if (item.status === "running") { item.status = "error"; item.detail = String(err); }
       });
-      $("conv-prog-text").textContent = String(err);
-      showToast(String(err), "err");
+      finishBatchProgress({ ok: false, error: String(err) });
     } finally {
       state.busy = false;
       renderQueue();
     }
+  }
+
+  async function runZipBatch(paths) {
+    const explicitOut = $("zip-output-path").value.trim() || null;
+    if (state.zipOp === "create") {
+      const res = await invoke("zip_create_cmd", { paths, output: explicitOut });
+      state.queue.forEach((item) => {
+        item.status = "done";
+        item.output = res.output;
+        item.detail = () => t("En {name}", { name: tabDisplayTitle(res.output) });
+      });
+      finishBatchProgress({
+        ok: true,
+        ms: res.elapsed_ms,
+        bytesIn: res.input_bytes,
+        bytesOut: res.output_bytes,
+        outputs: [res.output],
+        summary: () => tn(res.files, "{n} archivo → ZIP", "{n} archivos → ZIP"),
+        message: () => t("ZIP creado ({size}) en {time}", { size: formatBytes(res.output_bytes), time: formatMs(res.elapsed_ms) }),
+      });
+      return;
+    }
+    const outputs = [];
+    const total = state.queue.length;
+    let ms = 0;
+    for (const item of state.queue) {
+      try {
+        const res = await invoke("zip_extract_cmd", { path: item.path, outputDir: explicitOut });
+        item.status = "done";
+        item.output = res.output_dir;
+        item.detail = () => `${tn(res.files, "{n} archivo extraído", "{n} archivos extraídos")} · ${formatBytes(res.bytes)}`;
+        outputs.push(res.output_dir);
+        ms += res.elapsed_ms;
+      } catch (e) {
+        item.status = "error";
+        item.detail = String(e);
+      }
+    }
+    const summary = () => t("{ok}/{total} extraídos", { ok: outputs.length, total });
+    finishBatchProgress({ ok: outputs.length === total, ms, bytesIn: 0, bytesOut: 0, outputs, summary, message: summary });
   }
 
   // ========= VISTA PDF =========
@@ -3216,7 +4323,7 @@
       .map((p) => String(p).trim().replace(/^"(.*)"$/, "$1"))
       .filter((p) => p.toLowerCase().endsWith(".pdf"));
     if (!cleaned.length) {
-      showToast("Selecciona archivos con extensión .pdf.", "err");
+      showToast(t("Selecciona archivos con extensión .pdf."), "err");
       return;
     }
     try {
@@ -3254,24 +4361,24 @@
 
     const totalPages = state.pdfList.reduce((acc, p) => acc + p.pages, 0);
     $("pdf-total-pages").hidden = empty;
-    $("pdf-total-pages").textContent = `${totalPages} pág.`;
+    $("pdf-total-pages").textContent = t("{n} pág.", { n: totalPages });
 
     const btn = $("pdf-run-btn");
     if (state.pdfOp === "merge") {
-      btn.textContent = "Unir PDFs";
+      btn.textContent = t("Unir PDFs");
       btn.disabled = state.pdfBusy || state.pdfList.length < 2;
     } else if (state.pdfOp === "extract") {
-      btn.textContent = "Extraer páginas";
+      btn.textContent = t("Extraer páginas");
       btn.disabled = state.pdfBusy || empty;
     } else {
-      btn.textContent = `Rotar ${state.pdfDeg}°`;
+      btn.textContent = t("Rotar {n}°", { n: state.pdfDeg });
       btn.disabled = state.pdfBusy || empty;
     }
 
     $("pdf-list").innerHTML = state.pdfList
       .map((item, idx) => {
         const act = idx === state.pdfActiveIdx ? " active-pdf" : "";
-        const meta = `${item.pages} pág. · ${formatBytes(item.bytes)}${item.title ? ` · ${item.title}` : ""}`;
+        const meta = `${t("{n} pág.", { n: item.pages })} · ${formatBytes(item.bytes)}${item.title ? ` · ${item.title}` : ""}`;
         return `
           <li class="queue-row${act}" data-pdf-idx="${idx}">
             <div class="row-thumb">PDF</div>
@@ -3279,15 +4386,23 @@
               <div class="row-name" title="${escapeHtml(item.path)}">${escapeHtml(item.name)}</div>
               <div class="row-meta mono">${escapeHtml(meta)}</div>
             </div>
-            <div class="tag"><span class="tag-text">${item.pages} PÁG.</span></div>
+            <div class="tag"><span class="tag-text">${t("{n} PÁG.", { n: item.pages })}</span></div>
             <div class="row-actions">
-              <button class="icon-btn" data-pdf-up="${idx}" type="button" ${idx === 0 || state.pdfBusy ? "disabled" : ""}>Subir</button>
-              <button class="icon-btn" data-pdf-down="${idx}" type="button" ${idx === state.pdfList.length - 1 || state.pdfBusy ? "disabled" : ""}>Bajar</button>
-              <button class="icon-btn" data-pdf-rm="${idx}" type="button" ${state.pdfBusy ? "disabled" : ""}>Quitar</button>
+              <button class="icon-btn" data-pdf-up="${idx}" type="button" ${idx === 0 || state.pdfBusy ? "disabled" : ""}>${t("Subir")}</button>
+              <button class="icon-btn" data-pdf-down="${idx}" type="button" ${idx === state.pdfList.length - 1 || state.pdfBusy ? "disabled" : ""}>${t("Bajar")}</button>
+              <button class="icon-btn" data-pdf-rm="${idx}" type="button" ${state.pdfBusy ? "disabled" : ""}>${t("Quitar")}</button>
             </div>
           </li>`;
       })
       .join("");
+  }
+
+  function renderPdfResult() {
+    const r = state.pdfResult;
+    if (!r) return;
+    $("pdf-res-tag").textContent = r.label();
+    $("pdf-res-path").textContent = r.output;
+    $("pdf-res-meta").textContent = `${t("{n} pág.", { n: r.pages })} · ${formatBytes(r.bytes)} · ${formatMs(r.elapsed_ms)}`;
   }
 
   async function runPdfAction() {
@@ -3298,13 +4413,13 @@
     const explicitOut = $("pdf-output-path").value.trim() || null;
     try {
       let res;
-      let label = "PDF";
+      let label;
       if (state.pdfOp === "merge") {
         res = await invoke("pdf_merge_cmd", {
           paths: state.pdfList.map((p) => p.path),
           output: explicitOut,
         });
-        label = "UNIDO";
+        label = () => t("UNIDO");
       } else if (state.pdfOp === "extract") {
         const src = state.pdfList[state.pdfActiveIdx] || state.pdfList[0];
         res = await invoke("pdf_extract_cmd", {
@@ -3312,7 +4427,7 @@
           pages: $("pdf-extract-pages").value.trim() || "todas",
           output: explicitOut,
         });
-        label = "EXTRAÍDO";
+        label = () => t("EXTRAÍDO");
       } else {
         const src = state.pdfList[state.pdfActiveIdx] || state.pdfList[0];
         res = await invoke("pdf_rotate_cmd", {
@@ -3321,16 +4436,14 @@
           degrees: state.pdfDeg,
           output: explicitOut,
         });
-        label = `ROTADO ${state.pdfDeg}°`;
+        const deg = state.pdfDeg;
+        label = () => t("ROTADO {n}°", { n: deg });
       }
       state.pdfLastOutput = res.output;
-      $("pdf-timing").textContent = formatMs(res.elapsed_ms);
-      $("pdf-timing").hidden = false;
-      $("pdf-res-tag").textContent = label;
-      $("pdf-res-path").textContent = res.output;
-      $("pdf-res-meta").textContent = `${res.pages} pág. · ${formatBytes(res.bytes)} · ${res.elapsed_ms} ms`;
+      state.pdfResult = { ...res, label };
+      renderPdfResult();
       $("pdf-result-bar").hidden = false;
-      showToast(`PDF listo en ${res.elapsed_ms} ms`, "ok");
+      if (state.view !== "pdf") showToast(t("PDF listo en {time}", { time: formatMs(res.elapsed_ms) }), "ok");
     } catch (err) {
       showToast(String(err), "err");
     } finally {
@@ -3340,16 +4453,24 @@
   }
 
   // ========= ARRANQUE RAPIDO + CARGA PEREZOSA =========
+  function renderAudioChips(targets) {
+    $("audio-format-chips").innerHTML = (targets || ["mp3", "m4a", "wav", "flac", "ogg", "opus"])
+      .map((fmt) => `<button class="chip ${fmt === state.audioFormat ? "active" : ""}" data-afmt="${fmt}" type="button">${fmt.toUpperCase()}</button>`)
+      .join("");
+    updateAudioBitrate();
+  }
+
   function populateStaticCatalog(b) {
     $("sys-version-badge").textContent = `v${b.app_version}`;
-    $("rail-status-text").textContent = `${b.cpu_threads} hilos CPU`;
+    $("rail-status-text").textContent = t("{n} hilos CPU", { n: b.cpu_threads });
     $("image-format-chips").innerHTML = b.image_targets
       .map((fmt) => `<button class="chip ${fmt === state.imageFormat ? "active" : ""}" data-ifmt="${fmt}" type="button">${fmt.toUpperCase()}</button>`)
       .join("");
     $("video-preset-chips").innerHTML = b.video_presets
-      .map((p) => `<button class="chip ${p.id === state.videoPreset ? "active" : ""}" data-vpreset="${p.id}" type="button">${escapeHtml(p.label)} · ${p.mb} MB</button>`)
+      .map((p) => `<button class="chip ${p.id === state.videoPreset ? "active" : ""}" data-vpreset="${p.id}" type="button">${escapeHtml(t(p.label))} · ${p.mb} MB</button>`)
       .join("");
-    const dataTargets = b.data_targets || ["csv", "json", "tsv", "md", "html"];
+    renderAudioChips(b.audio_targets);
+    const dataTargets = b.data_targets || ["csv", "json", "tsv", "md", "html", "xlsx"];
     $("data-format-chips").innerHTML = dataTargets
       .map((fmt) => `<button class="chip ${fmt === state.dataFormat ? "active" : ""}" data-dfmt="${fmt}" type="button">${fmt.toUpperCase()}</button>`)
       .join("");
@@ -3357,18 +4478,34 @@
     $("doc-format-chips").innerHTML = docTargets
       .map((fmt) => `<button class="chip ${fmt === state.docFormat ? "active" : ""}" data-docfmt="${fmt}" type="button">${fmt.toUpperCase()}</button>`)
       .join("");
-    $("sys-env-kv").innerHTML = [
-      ["Aplicación", `Navaja Desktop v${b.app_version}`],
-      ["Compilador", b.rust_version],
-      ["Hilos lógicos", `${b.cpu_threads}`],
-      ["Plataforma", `${b.os} / ${b.arch}`],
-      ["Carpeta base", b.default_dir],
-    ].map(([k, v]) => `<dt>${k}</dt><dd class="mono">${escapeHtml(v)}</dd>`).join("");
-    $("sys-formats-kv").innerHTML = [
-      ["Imagen", b.image_targets.map((x) => x.toUpperCase()).join(" · ")],
-      ["Vídeo", b.video_formats.map((x) => x.toUpperCase()).join(" · ")],
-      ["Presets MB", b.video_presets.map((p) => `${p.label} (${p.mb} MB)`).join(" · ")],
-    ].map(([k, v]) => `<dt>${k}</dt><dd class="mono">${escapeHtml(v)}</dd>`).join("");
+    updateImageOptions();
+    renderEnvironment(b);
+    renderFormats(b);
+  }
+
+  function kvHtml(rows) {
+    return rows.map(([k, v]) => `<dt>${t(k)}</dt><dd class="mono">${escapeHtml(v)}</dd>`).join("");
+  }
+
+  function renderEnvironment(s) {
+    $("sys-env-kv").innerHTML = kvHtml([
+      ["Compilador", s.rust_version],
+      ["Hilos lógicos", `${s.cpu_threads}`],
+      ["Plataforma", `${s.os} / ${s.arch}`],
+      ["Carpeta base", s.default_dir],
+    ]);
+  }
+
+  function renderFormats(s) {
+    const list = (formats) => formats.map((x) => x.toUpperCase()).join(" · ");
+    $("sys-formats-kv").innerHTML = kvHtml([
+      ["Imagen", list(s.image_targets)],
+      ["Vídeo", list(s.video_formats)],
+      ["Audio", list(s.audio_targets || [])],
+      ["Datos", list(s.data_targets || [])],
+      ["Documentos", list(s.doc_targets || [])],
+      ["Límites de vídeo", s.video_presets.map((p) => `${t(p.label)} ${p.mb} MB`).join(" · ")],
+    ].filter(([, v]) => v));
   }
 
   async function loadPlacesAndDrivesDeferred() {
@@ -3384,68 +4521,109 @@
       if (Array.isArray(recent) && recent.length) {
         state.recentDirs = recent;
       }
-      $("fx-places").innerHTML = pd.quick_dirs
-        .map((q) => `
-          <button class="fx-place-btn" data-go-path="${escapeHtml(q.path)}" type="button" title="${escapeHtml(q.path)}">
-            <span class="fx-place-name">${escapeHtml(q.label)}</span>
-          </button>`)
-        .join("");
-
-      $("fx-drives").innerHTML = pd.drives
-        .map((d) => {
-          const usedPct = d.total_bytes > 0 ? Math.min(100, Math.round(((d.total_bytes - d.free_bytes) / d.total_bytes) * 100)) : 0;
-          const tip = d.total_bytes > 0 ? `${d.path} · ${formatBytes(d.free_bytes)} libres de ${formatBytes(d.total_bytes)}` : d.path;
-          return `
-            <button class="fx-place-btn" data-go-path="${escapeHtml(d.path)}" type="button" title="${escapeHtml(tip)}">
-              <span class="fx-drive-letter">${escapeHtml(d.letter)}:</span>
-              <span class="fx-place-name">${escapeHtml(d.label)}</span>
-              ${d.total_bytes > 0 ? `<span class="fx-drive-bar"><i style="width:${usedPct}%"></i></span>` : ""}
-            </button>`;
-        })
-        .join("");
-      syncSidebarHighlights(activeTab().path);
+      renderPlacesAndDrives();
     } catch (_) {}
+  }
+
+  function renderPlacesAndDrives() {
+    $("fx-places").innerHTML = state.quickPlaces
+      .map((q) => `
+        <button class="fx-place-btn" data-go-path="${escapeHtml(q.path)}" type="button" title="${escapeHtml(q.path)}">
+          <span class="fx-place-name">${escapeHtml(t(q.label))}</span>
+        </button>`)
+      .join("");
+
+    $("fx-drives").innerHTML = state.drives
+      .map((d) => {
+        const usedPct = d.total_bytes > 0 ? Math.min(100, Math.round(((d.total_bytes - d.free_bytes) / d.total_bytes) * 100)) : 0;
+        const tip = d.total_bytes > 0 ? `${d.path} · ${t("{free} libres de {total}", { free: formatBytes(d.free_bytes), total: formatBytes(d.total_bytes) })}` : d.path;
+        return `
+          <button class="fx-place-btn" data-go-path="${escapeHtml(d.path)}" type="button" title="${escapeHtml(tip)}">
+            <span class="fx-drive-letter">${escapeHtml(d.letter)}:</span>
+            <span class="fx-place-name">${escapeHtml(d.label)}</span>
+            ${d.total_bytes > 0 ? `<span class="fx-drive-bar"><i style="width:${usedPct}%"></i></span>` : ""}
+          </button>`;
+      })
+      .join("");
+    syncSidebarHighlights(activeTab().path);
   }
 
   async function loadSystemStatus() {
     if (!invoke) return;
     state.capabilitiesLoaded = true;
     try {
-      const s = await invoke("system_status");
-      state.system = s;
-      $("sys-version-badge").textContent = `v${s.app_version}`;
-      $("rail-gpu-dot").className = `status-dot ${s.gpu_encoder ? "ok" : ""}`;
-      $("rail-status-text").textContent = s.gpu_encoder ? s.gpu_encoder : `${s.cpu_threads} hilos CPU`;
-      if ($("ffmpeg-missing-banner")) {
-        $("ffmpeg-missing-banner").hidden = !!s.ffmpeg;
-      }
-
-      $("sys-env-kv").innerHTML = [
-        ["Aplicación", `Navaja Desktop v${s.app_version}`],
-        ["Compilador", s.rust_version],
-        ["Hilos lógicos", `${s.cpu_threads}`],
-        ["Plataforma", `${s.os} / ${s.arch}`],
-        ["Carpeta base", s.default_dir],
-      ].map(([k, v]) => `<dt>${k}</dt><dd class="mono">${escapeHtml(v)}</dd>`).join("");
-
-      $("sys-media-kv").innerHTML = [
-        ["Imagen", "zune-png + jpeg-encoder SIMD + fast_image_resize (EXIF)"],
-        ["PDF", s.pdf_ready ? "hayro (lector puro Rust) + lopdf (unir · extraer · rotar · buscar)" : "No disponible"],
-        ["Datos / Doc / ZIP", "RFC-4180 · Markdown/HTML · zip DEFLATE puro Rust (sin zip-slip)"],
-        ["FFmpeg / FFprobe", `${s.ffmpeg ? "Sí" : "No (opcional, solo encoger vídeo)"} / ${s.ffprobe ? "Sí" : "No"}`],
-        ["GPU H.264", s.gpu_label || "CPU (libx264)"],
-        ["Windows nativo", "FindFirstFileExW · CLOUD_ONLY · SHFileOperationW · CF_HDROP"],
-      ].map(([k, v]) => `<dt>${k}</dt><dd class="mono">${escapeHtml(v)}</dd>`).join("");
-
-      $("sys-formats-kv").innerHTML = [
-        ["Imagen", s.image_targets.map((x) => x.toUpperCase()).join(" · ")],
-        ["Vídeo", s.video_formats.map((x) => x.toUpperCase()).join(" · ")],
-        ["Datos", (s.data_targets || []).map((x) => x.toUpperCase()).join(" · ")],
-        ["Documentos", (s.doc_targets || []).map((x) => x.toUpperCase()).join(" · ")],
-        ["Presets MB", s.video_presets.map((p) => `${p.label} (${p.mb} MB)`).join(" · ")],
-      ].map(([k, v]) => `<dt>${k}</dt><dd class="mono">${escapeHtml(v)}</dd>`).join("");
+      state.system = await invoke("system_status");
+      renderSystemStatus(state.system);
     } catch (err) {
       showToast(String(err), "err");
+    }
+  }
+
+  function renderSystemStatus(s) {
+    $("sys-version-badge").textContent = `v${s.app_version}`;
+    $("rail-gpu-dot").className = `status-dot ${s.gpu_encoder ? "ok" : ""}`;
+    $("rail-status-text").textContent = s.gpu_label ? s.gpu_label.replace(/ \(.*/, "") : t("{n} hilos CPU", { n: s.cpu_threads });
+    $("ffmpeg-missing-banner").hidden = !!s.ffmpeg;
+    $("audio-ffmpeg-banner").hidden = !!s.ffmpeg;
+    if (s.audio_targets) renderAudioChips(s.audio_targets);
+
+    renderEnvironment(s);
+    renderFormats(s);
+    $("sys-media-kv").innerHTML = kvHtml([
+      ["GPU H.264", s.gpu_label || "CPU (libx264)"],
+      ["FFmpeg", t(s.ffmpeg ? "Instalado" : "No instalado (solo vídeo y audio)")],
+      ["Imagen", "zune-png · jpeg-encoder"],
+      ["PDF", s.pdf_ready ? "hayro · lopdf" : t("No disponible")],
+    ]);
+  }
+
+  // Los tres interruptores de Windows y la clave con que llegan del backend
+  const WIN_SWITCHES = [
+    ["win-context-menu", "context_menu"],
+    ["win-desktop-shortcut", "desktop_shortcut"],
+    ["win-quick-start", "quick_start"],
+  ];
+
+  function renderWindowsNote() {
+    const s = state.winStatus;
+    const dirty = !!s && WIN_SWITCHES.some(([id, key]) => $(id).checked !== !!s[key]);
+    $("win-int-note").textContent = !s
+      ? t("No disponible en esta compilación.")
+      : dirty ? t("Cambios sin aplicar") : "";
+    $("win-int-apply").classList.toggle("dirty", dirty);
+  }
+
+  function renderWindowsIntegration(status) {
+    state.winStatus = status;
+    for (const [id, key] of WIN_SWITCHES) {
+      $(id).disabled = !status;
+      $(id).checked = !!status?.[key];
+    }
+    $("win-int-apply").disabled = !status;
+    renderWindowsNote();
+  }
+
+  async function loadWindowsIntegration() {
+    try {
+      renderWindowsIntegration(await invoke("windows_integration_status"));
+    } catch (_) {
+      renderWindowsIntegration(null);
+    }
+  }
+
+  async function applyWindowsIntegration() {
+    $("win-int-apply").disabled = true;
+    try {
+      renderWindowsIntegration(await invoke("windows_integration_apply", {
+        contextMenu: $("win-context-menu").checked,
+        desktopShortcut: $("win-desktop-shortcut").checked,
+        quickStart: $("win-quick-start").checked,
+        lang: state.lang,
+      }));
+      showToast(t("Integración con Windows aplicada"), "ok");
+    } catch (err) {
+      showToast(String(err), "err");
+      await loadWindowsIntegration();
     }
   }
 
@@ -3531,7 +4709,7 @@
       const input = $("fx-filter-input");
       activeTab().searchMode = true;
       $("fx-filter-box").dataset.mode = "deep";
-      input.placeholder = "Buscar recursivo (*patron*) + Enter";
+      input.placeholder = t("Buscar recursivo (*patron*) + Enter");
       input.value = early.query;
       input.focus();
       input.setSelectionRange(early.start, early.end);
@@ -3693,7 +4871,7 @@
       if (!invoke) return;
       state.trayMode = await invoke("set_tray_mode", { enabled: !state.trayMode });
       updateTopbar();
-      showToast(state.trayMode ? "Bandeja activa (× oculta manteniendo HWND)" : "Bandeja desactivada");
+      showToast(state.trayMode ? t("Bandeja activa: al cerrar, Navaja sigue en la bandeja") : t("Bandeja desactivada"));
     });
     $("topbar-help-btn").addEventListener("click", () => openShortcutsModal());
 
@@ -3774,9 +4952,7 @@
       const tab = activeTab();
       tab.searchMode = !tab.searchMode;
       $("fx-filter-box").dataset.mode = tab.searchMode ? "deep" : "filter";
-      $("fx-filter-input").placeholder = tab.searchMode
-        ? "Buscar recursivo (*patron*)"
-        : "Filtrar carpeta (Ctrl+F)";
+      renderFilterHint();
       $("fx-filter-input").focus();
       if (!tab.searchMode) {
         loadTabDirectory(tab, tab.path, { pushHistory: false });
@@ -3798,7 +4974,7 @@
       } else {
         tab.filterQuery = val;
         applyLocalFilter(tab);
-        $("files-count").textContent = `${tab.filtered.length} elementos`;
+        renderFileCount();
         $("fx-viewport").scrollTop = 0;
         renderVirtualRows();
       }
@@ -4114,7 +5290,7 @@
         const res = await invoke("hash_file", { path: entry.full_path });
         $("detail-hash-val").textContent = res.sha256;
         $("detail-hash-box").hidden = false;
-        showToast(`SHA-256 en ${formatMs(res.elapsed_ms)}`, "ok");
+        showToast(t("SHA-256 en {time}", { time: formatMs(res.elapsed_ms) }), "ok");
       } catch (err) {
         showToast(String(err), "err");
       }
@@ -4122,14 +5298,32 @@
 
     // Convertir
     document.querySelectorAll("#mode-segmented .seg").forEach((btn) => {
-      btn.addEventListener("click", () => setMode(btn.dataset.mode));
+      btn.addEventListener("click", () => {
+        state.modePicked = btn.dataset.mode;
+        setMode(btn.dataset.mode);
+      });
     });
     $("image-format-chips").addEventListener("click", (e) => {
       const chip = e.target.closest("[data-ifmt]");
       if (!chip) return;
       state.imageFormat = chip.dataset.ifmt;
       document.querySelectorAll("#image-format-chips .chip").forEach((c) => c.classList.toggle("active", c === chip));
+      updateImageOptions();
       renderQueue();
+    });
+    $("audio-format-chips").addEventListener("click", (e) => {
+      const chip = e.target.closest("[data-afmt]");
+      if (!chip) return;
+      state.audioFormat = chip.dataset.afmt;
+      document.querySelectorAll("#audio-format-chips .chip").forEach((c) => c.classList.toggle("active", c === chip));
+      updateAudioBitrate();
+      renderQueue();
+    });
+    $("audio-bitrate-segmented").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-kbps]");
+      if (!btn) return;
+      state.audioBitrate = Number(btn.dataset.kbps);
+      updateAudioBitrate();
     });
     $("data-format-chips").addEventListener("click", (e) => {
       const chip = e.target.closest("[data-dfmt]");
@@ -4149,7 +5343,7 @@
       btn.addEventListener("click", () => {
         state.zipOp = btn.dataset.zipop;
         document.querySelectorAll("#zip-op-segmented .seg").forEach((b) => b.classList.toggle("active", b === btn));
-        $("run-action-btn").textContent = state.zipOp === "extract" ? "Extraer ZIP" : "Crear ZIP";
+        updateRunLabel();
         renderQueue();
       });
     });
@@ -4157,10 +5351,13 @@
       if (!state.lastOutputs.length || !invoke) return;
       try {
         await invoke("copy_to_clipboard", { paths: state.lastOutputs });
-        showToast(`${state.lastOutputs.length} resultado(s) copiados (CF_HDROP)`, "ok");
+        showToast(tn(state.lastOutputs.length, "{n} resultado copiado", "{n} resultados copiados"), "ok");
       } catch (err) {
         showToast(String(err), "err");
       }
+    });
+    $("conv-open-dir-btn").addEventListener("click", () => {
+      invoke("reveal_file", { path: state.lastOutputs[0] }).catch((err) => showToast(String(err), "err"));
     });
     $("video-preset-chips").addEventListener("click", (e) => {
       const chip = e.target.closest("[data-vpreset]");
@@ -4196,8 +5393,7 @@
       if (state.busy) return;
       state.queue = [];
       state.lastOutputs = [];
-      $("batch-timing").hidden = true;
-      $("batch-summary").hidden = true;
+      state.batchResult = null;
       $("convert-progress-bar").hidden = true;
       renderQueue();
     });
@@ -4209,7 +5405,7 @@
         const item = state.queue[Number(cp.dataset.copyIdx)];
         if (item?.output) {
           await invoke("copy_to_clipboard", { paths: [item.output] }).catch((err) => showToast(String(err), "err"));
-          showToast("Archivo copiado (CF_HDROP).", "ok");
+          showToast(t("Archivo copiado."), "ok");
         }
         return;
       }
@@ -4234,7 +5430,6 @@
       state.pdfList = [];
       state.pdfActiveIdx = 0;
       $("pdf-result-bar").hidden = true;
-      $("pdf-timing").hidden = true;
       renderPdfList();
     });
     document.querySelectorAll("#pdf-op-segmented .seg").forEach((b) => {
@@ -4275,7 +5470,7 @@
       if (!state.pdfLastOutput) return;
       try {
         await invoke("copy_to_clipboard", { paths: [state.pdfLastOutput] });
-        showToast("PDF copiado al portapapeles (CF_HDROP).", "ok");
+        showToast(t("PDF copiado al portapapeles."), "ok");
       } catch (err) { showToast(String(err), "err"); }
     });
     $("pdf-res-reveal").addEventListener("click", () => {
@@ -4283,7 +5478,21 @@
     });
 
     // Sistema
-    $("sys-refresh-btn").addEventListener("click", loadSystemStatus);
+    $("sys-refresh-btn").addEventListener("click", () => {
+      loadSystemStatus();
+      loadWindowsIntegration();
+    });
+    $("lang-segmented").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-lang]");
+      if (btn) setLanguage(btn.dataset.lang);
+    });
+    // Otra ventana de Navaja ha cambiado el idioma
+    window.addEventListener("storage", (e) => {
+      if (e.key === "navaja_lang") setLanguage(e.newValue, false);
+    });
+    $("win-int-apply").addEventListener("click", applyWindowsIntegration);
+    for (const [id] of WIN_SWITCHES) $(id).addEventListener("change", renderWindowsNote);
+    $("sys-shortcuts-btn").addEventListener("click", () => openShortcutsModal(true));
 
     // ========= VISOR: EVENTOS DE FOTO, AUDIO Y VÍDEO =========
     const stageEl = $("viewer-stage");
@@ -4335,26 +5544,26 @@
     $("audio-shuffle-btn").addEventListener("click", () => {
       state.viewerAudio.shuffle = !state.viewerAudio.shuffle;
       updateAudioUi();
-      showViewerHud(state.viewerAudio.shuffle ? "Aleatorio activado" : "Aleatorio desactivado");
+      showViewerHud(state.viewerAudio.shuffle ? t("Aleatorio activado") : t("Aleatorio desactivado"));
     });
     $("audio-repeat-btn").addEventListener("click", () => {
       const order = ["off", "all", "one"];
       const next = order[(order.indexOf(state.viewerAudio.repeat) + 1) % order.length];
       state.viewerAudio.repeat = next;
       updateAudioUi();
-      showViewerHud(next === "one" ? "Repetir pista" : next === "all" ? "Repetir carpeta" : "Sin repetición");
+      showViewerHud(next === "one" ? t("Repetir pista") : next === "all" ? t("Repetir carpeta") : t("Sin repetición"));
     });
     $("audio-speed-btn").addEventListener("click", () => {
       const a = state.viewerAudio;
       a.speedIdx = (a.speedIdx + 1) % a.speeds.length;
       audEl.playbackRate = a.speeds[a.speedIdx];
       updateAudioUi();
-      showViewerHud(`Velocidad ${String(audEl.playbackRate).replace(".", ",")}×`);
+      showViewerHud(t("Velocidad {n}×", { n: decimal(audEl.playbackRate) }));
     });
     $("audio-mute-btn").addEventListener("click", () => {
       audEl.muted = !audEl.muted;
       state.muted = audEl.muted;
-      showViewerHud(audEl.muted ? "Silenciado" : "Audio activo");
+      showViewerHud(audEl.muted ? t("Silenciado") : t("Audio activo"));
     });
     $("audio-vol-slider").addEventListener("input", (e) => {
       const v = Number(e.target.value);
@@ -4420,10 +5629,16 @@
     $("vt-next").addEventListener("click", () => navigateViewerSibling(1));
     $("vt-zoom-in").addEventListener("click", () => zoomPhotoAt(state.viewerPhoto.scale * 1.4));
     $("vt-zoom-out").addEventListener("click", () => zoomPhotoAt(state.viewerPhoto.scale / 1.4));
-    $("vt-fit").addEventListener("click", () => { resetPhotoTransform(true); showViewerHud("Ajustar"); });
+    $("vt-fit").addEventListener("click", () => { resetPhotoTransform(true); showViewerHud(t("Ajustar")); });
     $("vt-100").addEventListener("click", () => { zoomPhotoAt(1); showViewerHud("100%"); });
     $("vt-rotate").addEventListener("click", () => rotatePhotoView());
     $("vt-eyedropper").addEventListener("click", () => toggleEyedropper(false));
+    $("vt-flip-h").addEventListener("click", flipPhotoView);
+    $("vt-crop").addEventListener("click", startCrop);
+    $("vt-edit").addEventListener("click", () => togglePhotoEdit());
+    $("crop-apply").addEventListener("click", () => finishCrop(true));
+    $("crop-cancel").addEventListener("click", () => finishCrop(false));
+    $("vt-photo-save").addEventListener("click", savePhotoCopy);
     $("vt-frame-prev").addEventListener("click", () => stepVideoFrame(-1));
     $("vt-frame-next").addEventListener("click", () => stepVideoFrame(1));
     $("vt-vid-speed").addEventListener("click", () => {
@@ -4431,13 +5646,13 @@
       v.speedIdx = (v.speedIdx + 1) % v.speeds.length;
       vidEl.playbackRate = v.speeds[v.speedIdx];
       updateViewerToolbar();
-      showViewerHud(`Velocidad ${String(vidEl.playbackRate).replace(".", ",")}×`);
+      showViewerHud(t("Velocidad {n}×", { n: decimal(vidEl.playbackRate) }));
     });
     $("vt-vid-repeat").addEventListener("click", () => {
       state.viewerVideo.repeat = !state.viewerVideo.repeat;
       vidEl.loop = state.viewerVideo.repeat;
       updateViewerToolbar();
-      showViewerHud(state.viewerVideo.repeat ? "Repetir vídeo activado" : "Repetir vídeo desactivado");
+      showViewerHud(state.viewerVideo.repeat ? t("Repetir vídeo activado") : t("Repetir vídeo desactivado"));
     });
     $("vt-vid-queue").addEventListener("click", () => toggleViewerQueue());
     $("vt-focus").addEventListener("click", () => setViewerFocus(!state.viewerFocus));
@@ -4462,7 +5677,7 @@
       state.viewerPdf.fitMode = true;
       applyPdfDisplaySize();
       schedulePdfSharpRerender();
-      showViewerHud("PDF: ajustar");
+      showViewerHud(t("PDF: ajustar"));
     });
     $("vt-pdf-100").addEventListener("click", () => {
       setPdfZoom(1.0);
@@ -4473,6 +5688,73 @@
     $("vt-pdf-thumbs").addEventListener("click", () => togglePdfThumbs());
     $("vt-pdf-export").addEventListener("click", () => exportCurrentPdfPage());
     $("vt-pdf-edit").addEventListener("click", () => editCurrentPdfInTool());
+    $("vt-pdf-copy-text").addEventListener("click", copyPdfPageText);
+    $("vt-pdf-menu").addEventListener("click", () => $("vt-pdf-menu").hidePopover());
+
+    // Firma: lienzo
+    const signCanvas = $("sign-canvas");
+    const signPoint = (e) => {
+      const r = signCanvas.getBoundingClientRect();
+      return {
+        x: ((e.clientX - r.left) / r.width) * signCanvas.width,
+        y: ((e.clientY - r.top) / r.height) * signCanvas.height,
+      };
+    };
+    signCanvas.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const s = state.sign;
+      s.active = { ink: s.ink, pen: s.pen, points: [signPoint(e)] };
+      s.strokes.push(s.active);
+      signCanvas.setPointerCapture(e.pointerId);
+      redrawSignCanvas();
+    });
+    signCanvas.addEventListener("pointermove", (e) => {
+      const stroke = state.sign.active;
+      if (!stroke) return;
+      const moves = e.getCoalescedEvents?.() || [];
+      stroke.points.push(...(moves.length ? moves : [e]).map(signPoint));
+      redrawSignCanvas();
+    });
+    const endSignStroke = () => { state.sign.active = null; };
+    signCanvas.addEventListener("pointerup", endSignStroke);
+    signCanvas.addEventListener("pointercancel", endSignStroke);
+    $("sign-inks").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-ink]");
+      if (!btn) return;
+      state.sign.ink = btn.dataset.ink;
+      document.querySelectorAll("#sign-inks .sign-ink").forEach((b) => b.classList.toggle("active", b === btn));
+    });
+    $("sign-widths").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-pen]");
+      if (!btn) return;
+      state.sign.pen = Number(btn.dataset.pen);
+      document.querySelectorAll("#sign-widths .seg").forEach((b) => b.classList.toggle("active", b === btn));
+    });
+    $("sign-load").addEventListener("click", () => $("sign-file").click());
+    $("sign-file").addEventListener("change", (e) => {
+      loadSignImage(e.target.files[0]);
+      e.target.value = "";
+    });
+    $("sign-remove-white").addEventListener("change", () => {
+      prepareSignImage();
+      redrawSignCanvas();
+    });
+    $("sign-clear").addEventListener("click", clearSignCanvas);
+    $("sign-close").addEventListener("click", closeSignModal);
+    $("sign-cancel").addEventListener("click", closeSignModal);
+    $("sign-place").addEventListener("click", startSignPlacement);
+    $("vt-pdf-sign").addEventListener("click", openSignModal);
+
+    // Firma: colocación
+    const signBox = $("pdf-sign-box");
+    const endSignDrag = () => { state.sign.drag = null; };
+    signBox.addEventListener("pointerdown", beginSignDrag);
+    signBox.addEventListener("pointermove", moveSignDrag);
+    signBox.addEventListener("pointerup", endSignDrag);
+    signBox.addEventListener("pointercancel", endSignDrag);
+    $("pdf-sign-save").addEventListener("click", saveSignedPdf);
+    $("pdf-sign-cancel").addEventListener("click", endSignPlacement);
     $("pdf-thumbs-close").addEventListener("click", () => togglePdfThumbs(false));
     $("pdf-thumbs-list").addEventListener("click", (e) => {
       const btn = e.target.closest("[data-pdf-thumb]");
@@ -4532,10 +5814,15 @@
 
     stageEl.addEventListener("pointerdown", (e) => {
       if (state.view !== "viewer" || state.viewerDesc?.kind !== "image" || e.button !== 0) return;
-      if (e.target.closest("#viewer-queue-drawer")) return;
+      if (e.target.closest("#viewer-queue-drawer, .viewer-float-bar")) return;
       const p = state.viewerPhoto;
       p.lastMouseX = e.clientX;
       p.lastMouseY = e.clientY;
+      if (p.cropping) {
+        e.preventDefault();
+        beginCropDrag(e);
+        return;
+      }
       if (p.eyedropper) {
         e.preventDefault();
         pickAndCopyColorAt(e.clientX, e.clientY);
@@ -4556,6 +5843,10 @@
       const p = state.viewerPhoto;
       p.lastMouseX = e.clientX;
       p.lastMouseY = e.clientY;
+      if (p.cropping) {
+        moveCropDrag(e);
+        return;
+      }
       if (p.panning) {
         p.panX = p.panOriginX + (e.clientX - p.panStartX);
         p.panY = p.panOriginY + (e.clientY - p.panStartY);
@@ -4573,6 +5864,7 @@
 
     const endPhotoPan = () => {
       const p = state.viewerPhoto;
+      p.cropDrag = null;
       if (!p.panning) return;
       p.panning = false;
       applyPhotoTransform();
@@ -4581,15 +5873,15 @@
     stageEl.addEventListener("pointercancel", endPhotoPan);
 
     stageEl.addEventListener("dblclick", (e) => {
-      if (state.view !== "viewer" || state.viewerDesc?.kind !== "image" || state.viewerPhoto.eyedropper) return;
-      if (e.target.closest("#viewer-queue-drawer")) return;
+      if (state.view !== "viewer" || state.viewerDesc?.kind !== "image" || state.viewerPhoto.eyedropper || state.viewerPhoto.cropping) return;
+      if (e.target.closest("#viewer-queue-drawer, .viewer-float-bar")) return;
       const p = state.viewerPhoto;
       if (p.fitMode || Math.abs(p.scale - 1) > 0.05) {
         zoomPhotoAt(1, e.clientX, e.clientY);
         showViewerHud("100%");
       } else {
         resetPhotoTransform(false);
-        showViewerHud("Ajustar");
+        showViewerHud(t("Ajustar"));
       }
     });
 
@@ -4615,7 +5907,7 @@
         v.preHoldRate = vidEl.playbackRate;
         vidEl.playbackRate = 2;
         if (vidEl.paused) vidEl.play().catch(() => {});
-        showViewerHud("2× temporal", true);
+        showViewerHud(t("2× temporal"), true);
       }, 260);
     });
 
@@ -4688,6 +5980,11 @@
         if (e.key === "Escape") { e.preventDefault(); closeModal(null); }
         return;
       }
+      if (!$("pdf-sign-backdrop").hidden) {
+        if (e.key === "Escape") { e.preventDefault(); closeSignModal(); }
+        return;
+      }
+      if ($("vt-pdf-menu").matches(":popover-open")) return; // Esc lo cierra el navegador
       if (state.rubberBand?.active && e.key === "Escape") {
         e.preventDefault();
         cancelRubberBand();
@@ -4713,7 +6010,7 @@
         const tab = activeTab();
         tab.searchMode = true;
         $("fx-filter-box").dataset.mode = "deep";
-        $("fx-filter-input").placeholder = "Buscar recursivo (*patron*)";
+        renderFilterHint();
         $("fx-filter-input").focus();
         return;
       }
@@ -4741,10 +6038,22 @@
           return;
         }
 
+        if (state.viewerPhoto.cropping) {
+          if (e.key === "Enter" || e.key === "Escape") {
+            e.preventDefault();
+            finishCrop(e.key === "Enter");
+            return;
+          }
+          // Nada de cambiar de foto ni borrarla con un recorte a medias
+          if (["ArrowLeft", "ArrowRight", "Delete"].includes(e.key)) return;
+        }
+
         if (e.key === "Escape") {
+          if (state.sign.placing) { e.preventDefault(); endSignPlacement(); return; }
           if (kind === "pdf" && state.viewerPdf.searchOpen) { e.preventDefault(); togglePdfSearch(false); return; }
           if (state.viewerPhoto.eyedropper) { e.preventDefault(); toggleEyedropper(false); return; }
           if (state.viewerFocus) { e.preventDefault(); setViewerFocus(false); return; }
+          if (kind === "image" && state.viewerPhoto.editing) { e.preventDefault(); togglePhotoEdit(false); return; }
           if (state.viewerQueueOpen) { e.preventDefault(); toggleViewerQueue(false); return; }
           return;
         }
@@ -4775,7 +6084,7 @@
             state.viewerPdf.fitMode = true;
             applyPdfDisplaySize();
             schedulePdfSharpRerender();
-            showViewerHud("PDF: ajustar");
+            showViewerHud(t("PDF: ajustar"));
             return;
           }
           if (e.key === "1") {
@@ -4833,7 +6142,7 @@
           if (e.key === "0") {
             e.preventDefault();
             resetPhotoTransform(true);
-            showViewerHud("Ajustar");
+            showViewerHud(t("Ajustar"));
             return;
           }
           if (e.key === "1") {
@@ -4869,7 +6178,7 @@
             a.speedIdx = clamp(a.speedIdx + (e.key === "]" ? 1 : -1), 0, a.speeds.length - 1);
             audEl.playbackRate = a.speeds[a.speedIdx];
             updateAudioUi();
-            showViewerHud(`Velocidad ${String(audEl.playbackRate).replace(".", ",")}×`);
+            showViewerHud(t("Velocidad {n}×", { n: decimal(audEl.playbackRate) }));
             return;
           }
         } else if (kind === "video") {
@@ -4887,7 +6196,7 @@
             e.preventDefault();
             vidEl.muted = !vidEl.muted;
             state.muted = vidEl.muted;
-            showViewerHud(vidEl.muted ? "Silenciado" : "Sonido activo");
+            showViewerHud(vidEl.muted ? t("Silenciado") : t("Sonido activo"));
             return;
           }
           if (e.key === "[" || e.key === "]") {
@@ -4896,7 +6205,7 @@
             v.speedIdx = clamp(v.speedIdx + (e.key === "]" ? 1 : -1), 0, v.speeds.length - 1);
             vidEl.playbackRate = v.speeds[v.speedIdx];
             updateViewerToolbar();
-            showViewerHud(`Velocidad ${String(vidEl.playbackRate).replace(".", ",")}×`);
+            showViewerHud(t("Velocidad {n}×", { n: decimal(vidEl.playbackRate) }));
             return;
           }
         }
@@ -4930,7 +6239,7 @@
         const tab = activeTab();
         tab.searchMode = true;
         $("fx-filter-box").dataset.mode = "deep";
-        $("fx-filter-input").placeholder = "Buscar recursivo (*patron*) + Enter";
+        $("fx-filter-input").placeholder = t("Buscar recursivo (*patron*) + Enter");
         $("fx-filter-input").focus();
         $("fx-filter-input").select();
         return;
@@ -4943,7 +6252,7 @@
           loadTabDirectory(tab, tab.path, { pushHistory: false });
         }
         $("fx-filter-box").dataset.mode = "filter";
-        $("fx-filter-input").placeholder = "Filtrar carpeta (Ctrl+F)";
+        $("fx-filter-input").placeholder = t("Filtrar carpeta (Ctrl+F)");
         $("fx-filter-input").focus();
         $("fx-filter-input").select();
         return;
@@ -5047,6 +6356,17 @@
     resetPhotoTransform,
     rotatePhotoView,
     toggleEyedropper,
+    flipPhotoView,
+    startCrop,
+    finishCrop,
+    savePhotoCopy,
+    copyPdfPageText,
+    openSignModal,
+    startSignPlacement,
+    saveSignedPdf,
+    setMode,
+    setLanguage,
+    t,
     setViewerFocus,
     toggleViewerQueue,
     stepVideoFrame,
@@ -5054,6 +6374,7 @@
     setPdfZoom,
     togglePdfTheme,
     togglePdfThumbs,
+    togglePhotoEdit,
     runPdfSearch,
     exportCurrentPdfPage,
     openGoToPalette,
@@ -5076,5 +6397,7 @@
   applyRailState();
   applyExplorerPrefs();
   bindEvents();
+  renderQueue();
+  if (state.lang !== "es") applyLanguage();
   bootFast();
 })();

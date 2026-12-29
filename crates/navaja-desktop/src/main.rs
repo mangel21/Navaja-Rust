@@ -279,6 +279,17 @@ struct QuickLookResponse {
 }
 
 #[derive(Debug, Clone, Serialize)]
+struct ConvertJobResult {
+    ok: bool,
+    input: String,
+    output: String,
+    input_bytes: u64,
+    output_bytes: u64,
+    elapsed_ms: f64,
+    error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 struct ConvertItemResult {
     input: String,
     output: Option<String>,
@@ -376,6 +387,7 @@ struct SystemStatus {
     gpu_encoder: Option<String>,
     gpu_label: Option<String>,
     image_targets: Vec<&'static str>,
+    pub audio_targets: Vec<String>,
     video_formats: Vec<&'static str>,
     video_presets: Vec<PresetInfo>,
     data_targets: Vec<&'static str>,
@@ -896,6 +908,37 @@ fn cmd_quick_look(
     })
 }
 
+fn optional_dir(dir: Option<String>) -> Option<PathBuf> {
+    dir.as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
+fn image_options(
+    quality: Option<u8>,
+    max_side: Option<u32>,
+    background: Option<String>,
+    output_dir: Option<String>,
+    overwrite: Option<bool>,
+) -> Result<ImageOptions, String> {
+    let bg = match background
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(hex) => parse_background(hex)?,
+        None => [255, 255, 255],
+    };
+    Ok(ImageOptions {
+        quality: quality.unwrap_or(85),
+        max_side: max_side.unwrap_or(0),
+        background: bg,
+        overwrite: overwrite.unwrap_or(false),
+        output_dir: optional_dir(output_dir),
+    })
+}
+
 fn cmd_convert_images(
     paths: Vec<String>,
     format: String,
@@ -910,26 +953,17 @@ fn cmd_convert_images(
     }
     let start = Instant::now();
     let inputs: Vec<PathBuf> = paths.iter().map(|s| PathBuf::from(s.trim())).collect();
-    let bg = match background
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(hex) => parse_background(hex)?,
-        None => [255, 255, 255],
-    };
-    let opts = ImageOptions {
-        quality: quality.unwrap_or(85),
-        max_side: max_side.unwrap_or(0),
-        background: bg,
-        overwrite: overwrite.unwrap_or(false),
-        output_dir: output_dir
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from),
-    };
+    let opts = image_options(quality, max_side, background, output_dir, overwrite)?;
     let results = convert_batch(&inputs, &format, &opts).map_err(|e| e.to_string())?;
+    Ok(batch_response(&inputs, &format, start, results))
+}
+
+fn batch_response(
+    inputs: &[PathBuf],
+    format: &str,
+    start: Instant,
+    results: impl IntoIterator<Item = std::io::Result<PathBuf>>,
+) -> ConvertBatchResponse {
     let mut items = Vec::with_capacity(inputs.len());
     let mut all_ok = true;
 
@@ -961,12 +995,12 @@ fn cmd_convert_images(
         }
     }
 
-    Ok(ConvertBatchResponse {
+    ConvertBatchResponse {
         ok: all_ok,
-        target: format.trim_start_matches('.').to_ascii_lowercase(),
+        target: format.trim().trim_start_matches('.').to_ascii_lowercase(),
         elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
         items,
-    })
+    }
 }
 
 fn cmd_shrink_videos(
@@ -1317,6 +1351,10 @@ fn cmd_system_status() -> SystemStatus {
         gpu_encoder: caps.gpu_encoder,
         gpu_label: caps.gpu_label,
         image_targets: IMAGE_TARGETS.to_vec(),
+        audio_targets: navaja_video::AUDIO_TARGETS
+            .iter()
+            .map(|&s| s.to_owned())
+            .collect(),
         video_formats: vec!["mp4", "webm", "gif"],
         video_presets: caps.presets,
         data_targets: DATA_TARGETS.to_vec(),
@@ -2151,6 +2189,87 @@ async fn convert_images(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn transform_image_cmd(
+    path: String,
+    target: Option<String>,
+    quality: Option<u8>,
+    max_side: Option<u32>,
+    background: Option<String>,
+    rotate: Option<u16>,
+    flip_h: Option<bool>,
+    flip_v: Option<bool>,
+    crop: Option<navaja_image::CropRect>,
+    output_dir: Option<String>,
+    overwrite: Option<bool>,
+) -> Result<ConvertJobResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let start = Instant::now();
+        let src = Path::new(path.trim());
+        let ext = ext_of(src);
+        let target = target
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(if IMAGE_TARGETS.contains(&ext.as_str()) {
+                &ext
+            } else {
+                "jpg"
+            });
+        let opts = image_options(quality, max_side, background, output_dir, overwrite)?;
+        let transform = navaja_image::Transform {
+            rotate: rotate.unwrap_or(0),
+            flip_h: flip_h.unwrap_or(false),
+            flip_v: flip_v.unwrap_or(false),
+            crop,
+        };
+        let input_bytes = fs::metadata(src).map_err(|e| e.to_string())?.len();
+        let out = navaja_image::transform_image(src, target, &opts, &transform)
+            .map_err(|e| e.to_string())?;
+        Ok(ConvertJobResult {
+            ok: true,
+            input: src.to_string_lossy().into_owned(),
+            output: out.to_string_lossy().into_owned(),
+            input_bytes,
+            output_bytes: fs::metadata(&out).map_err(|e| e.to_string())?.len(),
+            elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
+            error: None,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn convert_audio_files(
+    paths: Vec<String>,
+    target: String,
+    bitrate_kbps: Option<u32>,
+    output_dir: Option<String>,
+    overwrite: Option<bool>,
+) -> Result<ConvertBatchResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let start = Instant::now();
+        let inputs: Vec<PathBuf> = paths.iter().map(|s| PathBuf::from(s.trim())).collect();
+        let opts = navaja_video::AudioConvertOptions {
+            bitrate_kbps: bitrate_kbps.unwrap_or(192),
+            output_dir: optional_dir(output_dir),
+            overwrite: overwrite.unwrap_or(false),
+        };
+        let results = navaja_video::convert_audio_batch(&inputs, &target, &opts)
+            .map_err(|e| e.to_string())?;
+        Ok(batch_response(
+            &inputs,
+            &target,
+            start,
+            results.into_iter().map(|r| r.map(|info| info.output)),
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn shrink_videos(
     paths: Vec<String>,
     preset_or_mb: String,
@@ -2210,6 +2329,42 @@ async fn pdf_rotate_cmd(
     tauri::async_runtime::spawn_blocking(move || cmd_pdf_rotate(path, pages, degrees, output))
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn pdf_sign_cmd(
+    path: String,
+    page: u32,
+    rgba: Vec<u8>,
+    img_width: u32,
+    img_height: u32,
+    rect: navaja_pdf::PdfSignatureRect,
+    output: Option<String>,
+) -> Result<PdfOpResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let src = PathBuf::from(path.trim());
+        let sign = |out: &Path| {
+            navaja_pdf::pdf_add_signature_rgba(&src, page, &rgba, img_width, img_height, rect, out)
+                .map_err(|e| e.to_string())
+        };
+        if let Some(raw) = output.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            return sign(Path::new(raw));
+        }
+        let mut name = src
+            .file_stem()
+            .ok_or("Falta el nombre del PDF.")?
+            .to_owned();
+        name.push(" (firmado).pdf");
+        // reserve usa unique_path y elimina el marcador si falla la firma.
+        let slot = navaja_core::BatchOutputs::new(std::slice::from_ref(&src))
+            .and_then(|mut batch| batch.reserve(&src.with_file_name(name), false))
+            .map_err(|e| e.to_string())?;
+        let result = sign(slot.path())?;
+        slot.commit();
+        Ok(result)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -2298,6 +2453,32 @@ async fn set_window_theme(theme: String, window: tauri::Window) -> Result<(), St
         win_shell::apply_dwm_theme_hwnd(raw.0 as isize, &theme);
     }
     Ok(())
+}
+
+#[tauri::command]
+async fn windows_integration_status() -> Result<win_shell::WindowsIntegrationStatus, String> {
+    tauri::async_runtime::spawn_blocking(win_shell::windows_integration_status)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn windows_integration_apply(
+    context_menu: bool,
+    desktop_shortcut: bool,
+    quick_start: bool,
+    lang: Option<String>,
+) -> Result<win_shell::WindowsIntegrationStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        win_shell::windows_integration_apply(
+            context_menu,
+            desktop_shortcut,
+            quick_start,
+            lang.as_deref().unwrap_or("es"),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -2818,11 +2999,14 @@ fn main() -> ExitCode {
             open_file_default,
             reveal_file,
             convert_images,
+            transform_image_cmd,
+            convert_audio_files,
             shrink_videos,
             pdf_probe,
             pdf_merge_cmd,
             pdf_extract_cmd,
             pdf_rotate_cmd,
+            pdf_sign_cmd,
             search_pdf_text,
             extract_pdf_text,
             export_pdf_page_png,
@@ -2831,6 +3015,8 @@ fn main() -> ExitCode {
             zip_extract_cmd,
             copy_to_clipboard,
             set_window_theme,
+            windows_integration_status,
+            windows_integration_apply,
             system_status,
         ])
         .run(tauri::generate_context!());
@@ -2847,6 +3033,73 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transform_defaults_to_input_format_and_rotates_crop() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("foto.png");
+        image::RgbImage::new(8, 6).save(&path).unwrap();
+        let crop = navaja_image::CropRect {
+            x: 1,
+            y: 1,
+            width: 4,
+            height: 3,
+        };
+        let result = tauri::async_runtime::block_on(transform_image_cmd(
+            path.to_string_lossy().into_owned(),
+            Some("  ".into()),
+            None,
+            None,
+            None,
+            Some(90),
+            Some(true),
+            None,
+            Some(crop),
+            None,
+            None,
+        ))
+        .unwrap();
+        assert!(result.ok && result.error.is_none());
+        assert_ne!(result.input, result.output);
+        assert_eq!(ext_of(&result.output), "png");
+        assert_eq!(image::image_dimensions(&result.output).unwrap(), (3, 4));
+        assert_eq!(result.input_bytes, path.metadata().unwrap().len());
+        assert_eq!(
+            result.output_bytes,
+            fs::metadata(result.output).unwrap().len()
+        );
+    }
+
+    #[test]
+    fn sign_pdf_reserves_unique_names_and_cleans_failed_outputs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("nota.pdf");
+        navaja_pdf::create_synthetic_pdf(&path, 1, None, None).unwrap();
+        let sign = |page| {
+            tauri::async_runtime::block_on(pdf_sign_cmd(
+                path.to_string_lossy().into_owned(),
+                page,
+                vec![0, 0, 0, 255],
+                1,
+                1,
+                navaja_pdf::PdfSignatureRect {
+                    x: 0.1,
+                    y: 0.2,
+                    width: 0.4,
+                    height: 0.2,
+                },
+                Some(" ".into()),
+            ))
+        };
+        assert!(sign(2).is_err());
+        let first = sign(1).unwrap();
+        assert_eq!(first.output, tmp.path().join("nota (firmado).pdf"));
+        assert_eq!(
+            sign(1).unwrap().output,
+            tmp.path().join("nota (firmado) (1).pdf")
+        );
+        assert!(first.output.is_file());
+    }
 
     #[test]
     fn smoke_verification_passes() {
@@ -2942,13 +3195,7 @@ mod tests {
         assert_eq!(res.index, 1);
     }
 
-    #[test]
-    fn audio_descriptor_and_http_range_206() {
-        use std::io::{Read as _, Write as _};
-        use std::net::TcpStream;
-
-        let tmp = tempfile::tempdir().unwrap();
-        let wav = tmp.path().join("tono.wav");
+    fn write_wav(wav: &Path) {
         // Cabecera RIFF/WAVE mínima válida con 16 bytes de datos PCM
         let mut bytes = Vec::new();
         bytes.extend_from_slice(b"RIFF");
@@ -2964,7 +3211,40 @@ mod tests {
         bytes.extend_from_slice(b"data");
         bytes.extend_from_slice(&16u32.to_le_bytes());
         bytes.extend_from_slice(&[0u8; 16]);
-        fs::write(&wav, &bytes).unwrap();
+        fs::write(wav, &bytes).unwrap();
+    }
+
+    #[test]
+    fn audio_conversion_reports_each_output() {
+        if !navaja_video::ffmpeg_available() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let wav = tmp.path().join("tono.wav");
+        write_wav(&wav);
+        let result = tauri::async_runtime::block_on(convert_audio_files(
+            vec![wav.to_string_lossy().into_owned()],
+            ".FLAC".into(),
+            None,
+            None,
+            None,
+        ))
+        .unwrap();
+        assert!(result.ok, "{result:?}");
+        assert_eq!(result.target, "flac");
+        assert_eq!(result.items[0].status, "done");
+        assert!(result.items[0].output_bytes.unwrap() > 0);
+        assert!(wav.with_extension("flac").is_file());
+    }
+
+    #[test]
+    fn audio_descriptor_and_http_range_206() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpStream;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let wav = tmp.path().join("tono.wav");
+        write_wav(&wav);
 
         let srv = MediaServer::start().unwrap();
         let desc = srv.describe(&wav).unwrap();

@@ -1,0 +1,34 @@
+{
+    "version": "1.1.0",
+    "description": "Native Windows file explorer, viewer (images, PDF, audio, video) and local converter, with a CLI for AI agents.",
+    "homepage": "https://github.com/mangel21/Navaja-Rust",
+    "license": "MIT",
+    "suggest": {
+        "Microsoft Visual C++ Runtime": "extras/vcredist2022"
+    },
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/mangel21/Navaja-Rust/releases/download/v1.1.0/Navaja-Rust-win64-portable.zip"
+        }
+    },
+    "bin": [
+        "navaja.exe",
+        "navaja-desktop.exe"
+    ],
+    "shortcuts": [
+        [
+            "navaja-desktop.exe",
+            "Navaja"
+        ]
+    ],
+    "checkver": {
+        "github": "https://github.com/mangel21/Navaja-Rust"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/mangel21/Navaja-Rust/releases/download/v$version/Navaja-Rust-win64-portable.zip"
+            }
+        }
+    }
+}

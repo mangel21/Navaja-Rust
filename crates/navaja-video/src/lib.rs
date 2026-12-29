@@ -6,6 +6,7 @@ use navaja_core::{BatchOutputs, Reservation, ext_of};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    ffi::{OsStr, OsString},
     fs, io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -724,7 +725,7 @@ fn build_video_filters(
     filters
 }
 
-fn run_ffmpeg_checked(args: &[String]) -> io::Result<()> {
+fn run_ffmpeg_checked(args: &[impl AsRef<OsStr>]) -> io::Result<()> {
     let output = new_command("ffmpeg")
         .args(["-hide_banner", "-v", "error", "-nostdin", "-y"])
         .args(args)
@@ -744,6 +745,164 @@ fn run_ffmpeg_checked(args: &[String]) -> io::Result<()> {
             .to_owned()
     };
     Err(io::Error::other(format!("FFmpeg: {msg}")))
+}
+
+pub const AUDIO_TARGETS: &[&str] = &["mp3", "m4a", "wav", "flac", "ogg", "opus"];
+
+#[derive(Clone, Debug)]
+pub struct AudioConvertOptions {
+    pub bitrate_kbps: u32,
+    pub output_dir: Option<PathBuf>,
+    pub overwrite: bool,
+}
+
+impl Default for AudioConvertOptions {
+    fn default() -> Self {
+        Self {
+            bitrate_kbps: 192,
+            output_dir: None,
+            overwrite: false,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct AudioConvertResult {
+    pub input: PathBuf,
+    pub output: PathBuf,
+    pub target: String,
+    pub input_bytes: u64,
+    pub output_bytes: u64,
+    pub elapsed_ms: u64,
+}
+
+struct AudioPlan {
+    target: String,
+    codec: &'static str,
+    bitrate: Option<u32>,
+}
+
+impl AudioPlan {
+    fn new(target: &str, bitrate_kbps: u32) -> io::Result<Self> {
+        let target = target.trim().trim_start_matches('.').to_ascii_lowercase();
+        let codec = match target.as_str() {
+            "mp3" => "libmp3lame",
+            "m4a" => "aac",
+            "wav" => "pcm_s16le",
+            "flac" => "flac",
+            "ogg" => "libvorbis",
+            "opus" => "libopus",
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "Formato de audio desconocido «{target}». Usa {}.",
+                        AUDIO_TARGETS.join(", ")
+                    ),
+                ));
+            }
+        };
+        let bitrate = (!matches!(target.as_str(), "wav" | "flac")).then_some(bitrate_kbps);
+        if bitrate == Some(0) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "La tasa de audio debe ser mayor que cero.",
+            ));
+        }
+        Ok(Self {
+            target,
+            codec,
+            bitrate,
+        })
+    }
+
+    fn args(&self, src: &Path, dest: &Path) -> Vec<OsString> {
+        let mut args = vec![
+            "-i".into(),
+            src.as_os_str().to_owned(),
+            "-map".into(),
+            "0:a:0".into(),
+            "-vn".into(),
+            "-c:a".into(),
+            self.codec.into(),
+        ];
+        if let Some(kbps) = self.bitrate {
+            args.extend(["-b:a".into(), format!("{kbps}k").into()]);
+        }
+        args.push(dest.as_os_str().to_owned());
+        args
+    }
+
+    fn convert(&self, src: &Path, slot: Reservation) -> io::Result<AudioConvertResult> {
+        let start = Instant::now();
+        let input_bytes = fs::metadata(src)?.len();
+        let dir = slot.path().parent().unwrap_or(Path::new("."));
+        let tmp = NamedTempFile::with_suffix_in(format!(".{}", self.target), dir)?;
+        run_ffmpeg_checked(&self.args(src, tmp.path()))?;
+        let output_bytes = tmp.as_file().metadata()?.len();
+        if output_bytes == 0 {
+            return Err(io::Error::other("FFmpeg generó un archivo de audio vacío."));
+        }
+        tmp.persist(slot.path()).map_err(|e| e.error)?;
+        Ok(AudioConvertResult {
+            input: src.to_owned(),
+            output: slot.commit(),
+            target: self.target.clone(),
+            input_bytes,
+            output_bytes,
+            elapsed_ms: start.elapsed().as_millis() as u64,
+        })
+    }
+}
+
+/// Convierte la primera pista de audio de un vídeo o archivo de sonido.
+pub fn convert_audio_file(
+    src: &Path,
+    target: &str,
+    opts: &AudioConvertOptions,
+) -> io::Result<AudioConvertResult> {
+    convert_audio_batch(&[src.to_owned()], target, opts)?
+        .pop()
+        .ok_or_else(|| io::Error::other("Sin resultado de audio."))?
+}
+
+pub fn convert_audio_batch(
+    inputs: &[PathBuf],
+    target: &str,
+    opts: &AudioConvertOptions,
+) -> io::Result<Vec<io::Result<AudioConvertResult>>> {
+    let plan = AudioPlan::new(target, opts.bitrate_kbps)?;
+    if inputs.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Indica al menos un archivo de audio o vídeo.",
+        ));
+    }
+    if !ffmpeg_available() {
+        return Err(io::Error::other("FFmpeg no está disponible en PATH."));
+    }
+    let mut batch = BatchOutputs::new(inputs)?;
+    if let Some(dir) = &opts.output_dir {
+        fs::create_dir_all(dir)?;
+    }
+    let slots: Vec<_> = inputs
+        .iter()
+        .map(|src| {
+            let name = src
+                .file_name()
+                .ok_or_else(|| io::Error::other("Falta el nombre de entrada."))?;
+            let dest = opts
+                .output_dir
+                .as_ref()
+                .map_or_else(|| src.clone(), |dir| dir.join(name));
+            batch.reserve(&dest.with_extension(&plan.target), opts.overwrite)
+        })
+        .collect();
+    Ok(inputs
+        .iter()
+        .zip(slots)
+        .map(|(src, slot)| plan.convert(src, slot?))
+        .collect())
 }
 
 fn build_mp4_args(
@@ -998,8 +1157,7 @@ fn shrink_with_slot(
         } else {
             ((total_kbps * 0.16 / track_count as f64) as u32).clamp(48, 128)
         };
-        ((total_kbps - (audio * track_count) as f64) as u32)
-            .clamp(MIN_VIDEO_KBPS, MAX_VIDEO_KBPS)
+        ((total_kbps - (audio * track_count) as f64) as u32).clamp(MIN_VIDEO_KBPS, MAX_VIDEO_KBPS)
     };
     let audio_kbps = if info.audio_tracks.is_empty() {
         0
@@ -1291,6 +1449,93 @@ pub fn shrink_batch(
 mod tests {
     use super::*;
 
+    #[test]
+    fn audio_plans_map_first_track_and_use_bitrate_only_when_lossy() {
+        assert_eq!(AudioConvertOptions::default().bitrate_kbps, 192);
+        for (&ext, codec) in AUDIO_TARGETS.iter().zip([
+            "libmp3lame",
+            "aac",
+            "pcm_s16le",
+            "flac",
+            "libvorbis",
+            "libopus",
+        ]) {
+            let plan = AudioPlan::new(&format!(".{}", ext.to_ascii_uppercase()), 128).unwrap();
+            assert_eq!(plan.target, ext);
+            assert_eq!(plan.codec, codec);
+            let args = plan.args(Path::new("clip.mp4"), Path::new("salida"));
+            assert!(args.iter().any(|a| a == "-vn"));
+            assert!(args.windows(2).any(|p| p[0] == "-map" && p[1] == "0:a:0"));
+            let lossy = !matches!(ext, "wav" | "flac");
+            assert_eq!(args.iter().any(|a| a == "-b:a"), lossy);
+            assert_eq!(args.iter().any(|a| a == "128k"), lossy);
+            assert_eq!(AudioPlan::new(ext, 0).is_err(), lossy);
+        }
+        for ext in ["", "mp4", "aac", "../mp3"] {
+            assert!(AudioPlan::new(ext, 192).is_err());
+        }
+        assert!(convert_audio_batch(&[], "mp3", &AudioConvertOptions::default()).is_err());
+    }
+
+    #[test]
+    fn real_audio_conversion_and_batch_rollback() {
+        if !ffmpeg_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("señal corta.wav");
+        let mut args: Vec<OsString> = [
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=0.25",
+            "-c:a",
+            "pcm_s16le",
+        ]
+        .into_iter()
+        .map(Into::into)
+        .collect();
+        args.push(wav.clone().into_os_string());
+        run_ffmpeg_checked(&args).unwrap();
+        let original = fs::read(&wav).unwrap();
+        let opts = AudioConvertOptions {
+            overwrite: true,
+            ..Default::default()
+        };
+        for ext in ["mp3", "flac", "m4a", "ogg", "opus"] {
+            let result = convert_audio_file(&wav, ext, &opts).unwrap();
+            assert_eq!(result.input_bytes, original.len() as u64);
+            assert_eq!(result.target, ext);
+            assert_eq!(result.output, wav.with_extension(ext));
+            let data = fs::read(&result.output).unwrap();
+            assert_eq!(result.output_bytes, data.len() as u64);
+            match ext {
+                "mp3" => assert!(data.starts_with(b"ID3") || data.starts_with(&[0xff])),
+                "flac" => assert!(data.starts_with(b"fLaC")),
+                "m4a" => assert_eq!(&data[4..8], b"ftyp"),
+                "ogg" | "opus" => assert!(data.starts_with(b"OggS")),
+                _ => unreachable!(),
+            }
+        }
+        let bad = dir.path().join("roto.mp4");
+        fs::write(&bad, b"sin audio").unwrap();
+        fs::write(bad.with_extension("wav"), b"anterior").unwrap();
+        let results = convert_audio_batch(
+            &[wav.clone(), wav.with_extension("mp3"), bad.clone()],
+            "wav",
+            &opts,
+        )
+        .unwrap();
+        let a = results[0].as_ref().unwrap();
+        let b = results[1].as_ref().unwrap();
+        assert_ne!(a.output, b.output);
+        assert_ne!(a.output, wav);
+        assert_ne!(b.output, wav);
+        assert!(results[2].is_err());
+        assert_eq!(fs::read(bad.with_extension("wav")).unwrap(), b"anterior");
+        assert_eq!(fs::read(wav).unwrap(), original);
+    }
+
     fn sample_info() -> VideoInfo {
         VideoInfo {
             duration_secs: 60.0,
@@ -1322,7 +1567,10 @@ mod tests {
             TargetLimit::parse("whatsapp-ligero").unwrap(),
             TargetLimit::Preset(Preset::WhatsappLigero)
         );
-        assert_eq!(TargetLimit::parse("10,5").unwrap().limit_bytes(), 10_500_000);
+        assert_eq!(
+            TargetLimit::parse("10,5").unwrap().limit_bytes(),
+            10_500_000
+        );
         assert!(TargetLimit::parse("0.01").is_err());
         assert!(TargetLimit::parse("desconocido").is_err());
     }

@@ -1,9 +1,14 @@
-use fast_image_resize::{FilterType as FirFilter, ResizeAlg, ResizeOptions, Resizer, images::Image as FirImage};
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbImage, RgbaImage};
+use fast_image_resize::{
+    FilterType as FirFilter, ResizeAlg, ResizeOptions, Resizer, images::Image as FirImage,
+};
+use image::{
+    DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbImage, RgbaImage,
+    metadata::Orientation,
+};
 use jpeg_encoder::{ColorType as JpegColorType, Encoder as SimdJpegEncoder};
 use navaja_core::{BatchOutputs, Reservation};
 use rayon::prelude::*;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     fs,
     io::{self, Cursor, Write},
@@ -13,6 +18,9 @@ use tempfile::NamedTempFile;
 use zune_core::bytestream::ZCursor;
 use zune_core::colorspace::ColorSpace;
 use zune_png::PngDecoder;
+
+#[cfg(windows)]
+mod wic;
 
 pub const TARGETS: &[&str] = &[
     "jpg", "png", "webp", "bmp", "gif", "tiff", "ico", "tga", "qoi",
@@ -29,15 +37,23 @@ pub struct Probe {
 }
 
 pub fn probe(path: &Path) -> io::Result<Probe> {
+    #[cfg(windows)]
+    match navaja_core::ext_of(path).as_str() {
+        "heic" | "heif" => return wic::probe(path),
+        "avif" => return probe_native(path).or_else(|_| wic::probe(path)),
+        _ => {}
+    }
+    probe_native(path)
+}
+
+fn probe_native(path: &Path) -> io::Result<Probe> {
     let reader = ImageReader::open(path)?.with_guessed_format()?;
     let format = reader
         .format()
         .ok_or_else(|| io::Error::other("Formato de imagen desconocido."))?;
     let mut decoder = reader.into_decoder().map_err(io::Error::other)?;
     let (raw_w, raw_h) = decoder.dimensions();
-    let orient = decoder
-        .orientation()
-        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let orient = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let orient_num = orient.to_exif();
     let (width, height) = match orient_num {
         5..=8 => (raw_h, raw_w),
@@ -70,6 +86,66 @@ impl Default for Options {
             overwrite: false,
             output_dir: None,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CropRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Transform {
+    pub rotate: u16,
+    pub flip_h: bool,
+    pub flip_v: bool,
+    pub crop: Option<CropRect>,
+}
+
+impl Transform {
+    fn rotation(&self) -> io::Result<Orientation> {
+        match self.rotate {
+            0 => Ok(Orientation::NoTransforms),
+            90 => Ok(Orientation::Rotate90),
+            180 => Ok(Orientation::Rotate180),
+            270 => Ok(Orientation::Rotate270),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "El giro debe ser de 0, 90, 180 o 270 grados.",
+            )),
+        }
+    }
+
+    fn apply(&self, mut img: DynamicImage) -> io::Result<DynamicImage> {
+        if let Some(r) = self.crop {
+            if r.width == 0
+                || r.height == 0
+                || r.x.checked_add(r.width).is_none_or(|x| x > img.width())
+                || r.y.checked_add(r.height).is_none_or(|y| y > img.height())
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "El recorte está vacío o supera los límites de la imagen de {} × {} píxeles.",
+                        img.width(),
+                        img.height()
+                    ),
+                ));
+            }
+            img = img.crop_imm(r.x, r.y, r.width, r.height);
+        }
+        if self.flip_h {
+            img.apply_orientation(Orientation::FlipHorizontal);
+        }
+        if self.flip_v {
+            img.apply_orientation(Orientation::FlipVertical);
+        }
+        img.apply_orientation(self.rotation()?);
+        Ok(img)
     }
 }
 
@@ -259,7 +335,8 @@ fn encode_jpeg_simd_vec(
     color: JpegColorType,
     quality: u8,
 ) -> io::Result<Vec<u8>> {
-    let w16 = u16::try_from(w).map_err(|_| io::Error::other("Ancho demasiado grande para JPEG."))?;
+    let w16 =
+        u16::try_from(w).map_err(|_| io::Error::other("Ancho demasiado grande para JPEG."))?;
     let h16 = u16::try_from(h).map_err(|_| io::Error::other("Alto demasiado grande para JPEG."))?;
     let mut out = Vec::with_capacity(((w as usize * h as usize) / 4).max(32 * 1024));
     let encoder = SimdJpegEncoder::new(&mut out, quality);
@@ -283,8 +360,29 @@ pub fn thumbnail(path: &Path, side: u32, png: bool) -> io::Result<Vec<u8>> {
             "La miniatura necesita un lado mayor que cero.",
         ));
     }
-    let bytes = fs::read(path)?;
-    let mut img = load_from_bytes(&bytes)?;
+    preview(path, side, png)
+}
+
+/// Devuelve un PNG orientado. Un lado máximo de cero conserva la resolución.
+pub fn decode_to_png_bytes(path: &Path, max_side: u32) -> io::Result<Vec<u8>> {
+    preview(path, max_side, true)
+}
+
+fn load_image(path: &Path) -> io::Result<DynamicImage> {
+    #[cfg(windows)]
+    match navaja_core::ext_of(path).as_str() {
+        "heic" | "heif" => return wic::decode(path),
+        "avif" => {
+            let reader = io::BufReader::new(fs::File::open(path)?);
+            return decode_oriented(reader).or_else(|_| wic::decode(path));
+        }
+        _ => {}
+    }
+    load_from_bytes(&fs::read(path)?)
+}
+
+fn preview(path: &Path, side: u32, png: bool) -> io::Result<Vec<u8>> {
+    let mut img = load_image(path)?;
     let (nw, nh) = fit_dimensions(img.width(), img.height(), side);
     if (nw, nh) != (img.width(), img.height()) {
         img = resize_dynamic_simd(img, nw, nh)?;
@@ -311,67 +409,54 @@ pub fn thumbnail(path: &Path, side: u32, png: bool) -> io::Result<Vec<u8>> {
     }
 }
 
+fn fast_png_to_jpeg(fast: FastPng, opts: &Options) -> io::Result<Vec<u8>> {
+    let (rgb, w, h) = match fast {
+        FastPng::Rgb { data, w, h } => (data, w, h),
+        FastPng::Rgba { data, w, h } => (flatten_rgba_to_rgb(&data, opts.background), w, h),
+        FastPng::LumaA { data, w, h } => (flatten_luma_alpha_to_rgb(&data, opts.background), w, h),
+        FastPng::Luma { data, w, h } => {
+            if fit_dimensions(w, h, opts.max_side) == (w, h) {
+                return encode_jpeg_simd_vec(&data, w, h, JpegColorType::Luma, opts.quality);
+            }
+            let mut rgb = Vec::with_capacity(data.len() * 3);
+            for g in data {
+                rgb.extend_from_slice(&[g, g, g]);
+            }
+            (rgb, w, h)
+        }
+    };
+    let (nw, nh) = fit_dimensions(w, h, opts.max_side);
+    let rgb = if (nw, nh) != (w, h) {
+        resize_rgb_simd(rgb, w, h, nw, nh)?
+    } else {
+        rgb
+    };
+    encode_jpeg_simd_vec(&rgb, nw, nh, JpegColorType::Rgb, opts.quality)
+}
+
 fn convert_one(
     path: &Path,
     slot: Reservation,
     fmt: ImageFormat,
     opts: &Options,
+    transform: &Transform,
 ) -> io::Result<PathBuf> {
-    let bytes = fs::read(path)?;
-
     // Ruta ultrarrápida directa PNG (zune-png SIMD) -> JPEG (jpeg-encoder SIMD) sin DynamicImage.
-    if fmt == ImageFormat::Jpeg
-        && let Some(fast) = try_decode_png_fast(&bytes)
+    let img = if fmt == ImageFormat::Jpeg
+        && *transform == Transform::default()
+        && navaja_core::ext_of(path) == "png"
     {
-        let encoded = match fast {
-            FastPng::Rgb { data, w, h } => {
-                let (nw, nh) = fit_dimensions(w, h, opts.max_side);
-                if (nw, nh) != (w, h) {
-                    let resized = resize_rgb_simd(data, w, h, nw, nh)?;
-                    encode_jpeg_simd_vec(&resized, nw, nh, JpegColorType::Rgb, opts.quality)?
-                } else {
-                    encode_jpeg_simd_vec(&data, w, h, JpegColorType::Rgb, opts.quality)?
-                }
-            }
-            FastPng::Rgba { data, w, h } => {
-                let rgb = flatten_rgba_to_rgb(&data, opts.background);
-                let (nw, nh) = fit_dimensions(w, h, opts.max_side);
-                if (nw, nh) != (w, h) {
-                    let resized = resize_rgb_simd(rgb, w, h, nw, nh)?;
-                    encode_jpeg_simd_vec(&resized, nw, nh, JpegColorType::Rgb, opts.quality)?
-                } else {
-                    encode_jpeg_simd_vec(&rgb, w, h, JpegColorType::Rgb, opts.quality)?
-                }
-            }
-            FastPng::Luma { data, w, h } => {
-                let (nw, nh) = fit_dimensions(w, h, opts.max_side);
-                if (nw, nh) != (w, h) {
-                    let mut rgb = Vec::with_capacity(data.len() * 3);
-                    for &g in &data {
-                        rgb.extend_from_slice(&[g, g, g]);
-                    }
-                    let resized = resize_rgb_simd(rgb, w, h, nw, nh)?;
-                    encode_jpeg_simd_vec(&resized, nw, nh, JpegColorType::Rgb, opts.quality)?
-                } else {
-                    encode_jpeg_simd_vec(&data, w, h, JpegColorType::Luma, opts.quality)?
-                }
-            }
-            FastPng::LumaA { data, w, h } => {
-                let rgb = flatten_luma_alpha_to_rgb(&data, opts.background);
-                let (nw, nh) = fit_dimensions(w, h, opts.max_side);
-                if (nw, nh) != (w, h) {
-                    let resized = resize_rgb_simd(rgb, w, h, nw, nh)?;
-                    encode_jpeg_simd_vec(&resized, nw, nh, JpegColorType::Rgb, opts.quality)?
-                } else {
-                    encode_jpeg_simd_vec(&rgb, w, h, JpegColorType::Rgb, opts.quality)?
-                }
-            }
-        };
-        write_atomic(&slot, &encoded)?;
-        return Ok(slot.commit());
-    }
-
-    let mut img = load_from_bytes(&bytes)?;
+        let bytes = fs::read(path)?;
+        if let Some(fast) = try_decode_png_fast(&bytes) {
+            let encoded = fast_png_to_jpeg(fast, opts)?;
+            write_atomic(&slot, &encoded)?;
+            return Ok(slot.commit());
+        }
+        decode_oriented(Cursor::new(bytes))?
+    } else {
+        load_image(path)?
+    };
+    let mut img = transform.apply(img)?;
     if matches!(fmt, ImageFormat::Jpeg | ImageFormat::Bmp) {
         img = DynamicImage::ImageRgb8(flatten_dynamic(img, opts.background));
     }
@@ -414,6 +499,27 @@ pub fn convert_batch(
     target: &str,
     opts: &Options,
 ) -> io::Result<Vec<io::Result<PathBuf>>> {
+    convert_batch_with_transform(inputs, target, opts, &Transform::default())
+}
+
+pub fn transform_image(
+    src: &Path,
+    target: &str,
+    opts: &Options,
+    transform: &Transform,
+) -> io::Result<PathBuf> {
+    convert_batch_with_transform(&[src.to_owned()], target, opts, transform)?
+        .pop()
+        .ok_or_else(|| io::Error::other("Sin resultado de imagen."))?
+}
+
+pub fn convert_batch_with_transform(
+    inputs: &[PathBuf],
+    target: &str,
+    opts: &Options,
+    transform: &Transform,
+) -> io::Result<Vec<io::Result<PathBuf>>> {
+    transform.rotation()?;
     let target = target.trim_start_matches('.').to_ascii_lowercase();
     let ext = match target.as_str() {
         "jpeg" => "jpg",
@@ -447,6 +553,6 @@ pub fn convert_batch(
     Ok(inputs
         .par_iter()
         .zip(slots)
-        .map(|(p, slot)| convert_one(p, slot?, fmt, opts))
+        .map(|(p, slot)| convert_one(p, slot?, fmt, opts, transform))
         .collect())
 }

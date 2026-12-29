@@ -1,27 +1,35 @@
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum, error::ErrorKind};
 use navaja_convert::{
     DATA_TARGETS, DOC_TARGETS, convert_data_file, convert_doc_file, describe_table, zip_create,
     zip_extract,
 };
 use navaja_core::{KINDS, Kind, ext_of, human_size, kind_of, parse_pages, size_change};
 use navaja_fs::{
-    F_DIR, Sort, find_duplicates, list_dir, map_folder, move_entries, safe_rename, safe_trash,
-    search_dir, sha256_file, sort_entries,
+    F_CLOUD, F_DIR, F_HIDDEN, SearchFilter, Sort, batch_rename_apply, batch_rename_plan,
+    find_duplicates, is_cloud_only, list_dir, map_folder, move_entries, safe_rename, safe_trash,
+    search_dir, search_dir_filtered, sha256_file, sort_entries,
 };
-use navaja_image::{Options, TARGETS, convert_batch, parse_background, probe};
-use navaja_pdf::{pdf_extract, pdf_info, pdf_merge, pdf_rotate};
+use navaja_image::{
+    CropRect, Options, TARGETS, Transform, convert_batch, convert_batch_with_transform,
+    decode_oriented, parse_background, probe,
+};
+use navaja_pdf::{
+    PdfSignatureRect, pdf_add_signature_rgba, pdf_extract, pdf_extract_text_pages, pdf_info,
+    pdf_merge, pdf_rotate,
+};
 use navaja_video::{
-    OutputFormat, Preset, ShrinkOptions, TargetLimit, copy_files_to_clipboard, shrink_batch,
+    AUDIO_TARGETS, AudioConvertOptions, OutputFormat, Preset, ShrinkOptions, TargetLimit,
+    convert_audio_batch, copy_files_to_clipboard, shrink_batch,
 };
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
     error::Error,
-    fs,
-    io::{self, Write},
+    fs::{self, File},
+    io::{self, BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::ExitCode,
-    time::Instant,
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -30,19 +38,26 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 #[command(
     name = "navaja",
     version,
-    about = "Explora archivos y convierte imágenes en local"
+    about = "Explora, organiza y convierte archivos en local (CLI optimizada para personas y agentes)"
 )]
 struct Cli {
     /// Escribe el resultado en JSON
     #[arg(long, global = true)]
     json: bool,
+    /// Permite procesar archivos OneDrive solo-nube (por defecto se omiten para no descargarlos)
+    #[arg(long = "incluir-nube", alias = "include-cloud", global = true)]
+    incluir_nube: bool,
     #[command(subcommand)]
     command: Action,
 }
+
 #[derive(ValueEnum, Clone, Copy)]
 enum Order {
+    #[value(alias = "name")]
     Nombre,
+    #[value(alias = "size")]
     Tamano,
+    #[value(alias = "date")]
     Fecha,
 }
 
@@ -51,9 +66,10 @@ enum VideoPresetArg {
     Discord,
     Nitro,
     Whatsapp,
-    #[value(name = "whatsapp-ligero")]
+    #[value(name = "whatsapp-ligero", alias = "whatsapp-light")]
     WhatsappLigero,
     Messenger,
+    #[value(alias = "email", alias = "mail")]
     Correo,
 }
 impl From<VideoPresetArg> for Preset {
@@ -95,170 +111,315 @@ fn parse_mb(raw: &str) -> std::result::Result<f64, String> {
     Ok(parsed)
 }
 
+fn parse_crop(raw: &str) -> std::result::Result<CropRect, String> {
+    let parts: Vec<&str> = raw.split([',', 'x', 'X', ':']).map(str::trim).collect();
+    if parts.len() != 4 {
+        return Err("Formato de recorte inválido. Usa x,y,ancho,alto (ej. 10,20,800,600).".into());
+    }
+    let vals: std::result::Result<Vec<u32>, _> = parts.iter().map(|p| p.parse::<u32>()).collect();
+    let vals = vals
+        .map_err(|_| "Las coordenadas de recorte deben ser enteros positivos (x,y,ancho,alto).")?;
+    if vals[2] == 0 || vals[3] == 0 {
+        return Err("El ancho y el alto del recorte deben ser mayores que 0.".into());
+    }
+    Ok(CropRect {
+        x: vals[0],
+        y: vals[1],
+        width: vals[2],
+        height: vals[3],
+    })
+}
+
+fn parse_rotation(raw: &str) -> std::result::Result<u16, String> {
+    match raw.trim().parse::<u16>() {
+        Ok(deg @ (0 | 90 | 180 | 270)) => Ok(deg),
+        _ => Err("El giro debe ser 0, 90, 180 o 270 grados.".into()),
+    }
+}
+
+#[derive(Args)]
+struct ConvertirArgs {
+    rutas: Vec<PathBuf>,
+    #[arg(short = 'a', long = "a", alias = "to")]
+    formato: String,
+    #[arg(short = 'o', long = "salida", alias = "output")]
+    carpeta: Option<PathBuf>,
+    /// Calidad JPEG
+    #[arg(long, alias = "quality", default_value_t = 85, value_parser = clap::value_parser!(u8).range(1..=100))]
+    calidad: u8,
+    /// Limita el lado mayor en píxeles (0 conserva el tamaño)
+    #[arg(long = "max-lado", alias = "max-side", default_value_t = 0)]
+    max_lado: u32,
+    #[arg(long, alias = "bg", default_value = "#ffffff", value_parser = parse_background)]
+    fondo: [u8; 3],
+    /// Giro horario en grados (0, 90, 180 o 270)
+    #[arg(long, alias = "rotate", default_value_t = 0, value_parser = parse_rotation)]
+    rotar: u16,
+    /// Voltea horizontalmente la imagen
+    #[arg(long = "voltear-h", alias = "flip-h")]
+    voltear_h: bool,
+    /// Voltea verticalmente la imagen
+    #[arg(long = "voltear-v", alias = "flip-v")]
+    voltear_v: bool,
+    /// Recorta un rectángulo tras EXIF (formato: x,y,ancho,alto)
+    #[arg(long, alias = "crop", value_parser = parse_crop)]
+    recortar: Option<CropRect>,
+    /// Permite sustituir salidas existentes, protegiendo todas las entradas
+    #[arg(long, alias = "overwrite")]
+    reemplazar: bool,
+    /// Lee rutas adicionales desde stdin (una por línea)
+    #[arg(long)]
+    stdin: bool,
+}
+
+#[derive(Args)]
+struct EncogerArgs {
+    rutas: Vec<PathBuf>,
+    /// Preset de destino (por defecto: discord = 20 MB)
+    #[arg(long, value_enum, conflicts_with = "mb")]
+    preset: Option<VideoPresetArg>,
+    /// Límite personalizado en MB decimales (1 MB = 1 000 000 B)
+    #[arg(long, value_parser = parse_mb)]
+    mb: Option<f64>,
+    /// Formato de salida
+    #[arg(long, alias = "format", value_enum, default_value = "mp4")]
+    formato: VideoFormatArg,
+    /// Desactiva la codificación por GPU (fuerza libx264)
+    #[arg(long = "sin-gpu", alias = "no-gpu")]
+    sin_gpu: bool,
+    /// Conserva los fotogramas por segundo originales (>35 fps)
+    #[arg(long = "mantener-fps", alias = "keep-fps")]
+    mantener_fps: bool,
+    /// Copia las salidas al portapapeles de Windows (CF_HDROP)
+    #[arg(long, alias = "copy")]
+    copiar: bool,
+    #[arg(short = 'o', long = "salida", alias = "output")]
+    carpeta: Option<PathBuf>,
+    /// Permite sustituir salidas existentes, protegiendo todas las entradas
+    #[arg(long, alias = "overwrite")]
+    reemplazar: bool,
+    /// Lee rutas adicionales desde stdin (una por línea)
+    #[arg(long)]
+    stdin: bool,
+}
+
+#[derive(Args)]
+struct AudioArgs {
+    rutas: Vec<PathBuf>,
+    /// Formato de salida: mp3, m4a, wav, flac, ogg, opus
+    #[arg(short = 'a', long = "a", alias = "to")]
+    formato: String,
+    /// Bitrate en kbps para formatos con pérdida (por defecto 192)
+    #[arg(long, default_value_t = 192)]
+    bitrate: u32,
+    #[arg(short = 'o', long = "salida", alias = "output")]
+    carpeta: Option<PathBuf>,
+    /// Permite sustituir salidas existentes
+    #[arg(long, alias = "overwrite")]
+    reemplazar: bool,
+    /// Lee rutas adicionales desde stdin (una por línea)
+    #[arg(long)]
+    stdin: bool,
+}
+
+#[derive(Args)]
+struct BuscarArgs {
+    carpeta: PathBuf,
+    #[arg(default_value = "*")]
+    patron: String,
+    #[arg(long, alias = "limit", default_value_t = 500)]
+    limite: usize,
+    /// Filtra por extensión sin punto (repetible o separada por comas, ej. --ext pdf,docx)
+    #[arg(long = "ext", value_delimiter = ',')]
+    exts: Vec<String>,
+    /// Tamaño mínimo en KB
+    #[arg(long = "min-kb")]
+    min_kb: Option<u64>,
+    /// Tamaño máximo en KB
+    #[arg(long = "max-kb")]
+    max_kb: Option<u64>,
+    /// Solo archivos modificados en los últimos N días
+    #[arg(long, alias = "days")]
+    dias: Option<u64>,
+    /// Omite archivos OneDrive solo-nube
+    #[arg(long = "solo-local", alias = "local-only")]
+    solo_local: bool,
+}
+
+#[derive(Args)]
+struct ConvertFileArgs {
+    rutas: Vec<PathBuf>,
+    /// Formato de salida
+    #[arg(short = 'a', long = "a", alias = "to")]
+    formato: String,
+    /// Archivo o carpeta de salida
+    #[arg(short = 'o', long = "salida", alias = "output")]
+    salida: Option<PathBuf>,
+    /// Permite sustituir salidas existentes
+    #[arg(long, alias = "overwrite")]
+    reemplazar: bool,
+    /// Lee rutas adicionales desde stdin (una por línea)
+    #[arg(long)]
+    stdin: bool,
+}
+
 #[derive(Subcommand)]
 enum Action {
     /// Muestra familias y formatos de salida
+    #[command(alias = "formats")]
     Formatos { familia: Option<String> },
+
     /// Consulta tamaños y metadatos
     Info {
-        #[arg(required = true)]
         rutas: Vec<PathBuf>,
+        /// Lee rutas adicionales desde stdin (una por línea)
+        #[arg(long)]
+        stdin: bool,
     },
-    /// Convierte imágenes en paralelo
-    Convertir {
-        #[arg(required = true)]
-        rutas: Vec<PathBuf>,
-        #[arg(short = 'a', long = "a")]
-        formato: String,
-        #[arg(short = 'o', long = "salida")]
-        carpeta: Option<PathBuf>,
-        /// Calidad JPEG
-        #[arg(long,default_value_t=85,value_parser=clap::value_parser!(u8).range(1..=100))]
-        calidad: u8,
-        /// Limita el lado mayor en píxeles (0 conserva el tamaño)
-        #[arg(long, default_value_t = 0)]
-        max_lado: u32,
-        #[arg(long,default_value="#ffffff",value_parser=parse_background)]
-        fondo: [u8; 3],
-        /// Permite sustituir salidas existentes, protegiendo todas las entradas
-        #[arg(long)]
-        reemplazar: bool,
-    },
-    /// Encoge vídeos para ajustarlos a un límite estricto en MB (MP4 o GIF)
-    Encoger {
-        #[arg(required = true)]
-        rutas: Vec<PathBuf>,
-        /// Preset de destino (por defecto: discord = 20 MB)
-        #[arg(long, value_enum, conflicts_with = "mb")]
-        preset: Option<VideoPresetArg>,
-        /// Límite personalizado en MB decimales (1 MB = 1 000 000 B)
-        #[arg(long, value_parser = parse_mb)]
-        mb: Option<f64>,
-        /// Formato de salida
-        #[arg(long, value_enum, default_value = "mp4")]
-        formato: VideoFormatArg,
-        /// Desactiva la codificación por GPU (fuerza libx264)
-        #[arg(long)]
-        sin_gpu: bool,
-        /// Conserva los fotogramas por segundo originales (>35 fps)
-        #[arg(long)]
-        mantener_fps: bool,
-        /// Copia las salidas al portapapeles de Windows (CF_HDROP)
-        #[arg(long)]
-        copiar: bool,
-        #[arg(short = 'o', long = "salida")]
-        carpeta: Option<PathBuf>,
-        /// Permite sustituir salidas existentes, protegiendo todas las entradas
-        #[arg(long)]
-        reemplazar: bool,
-    },
-    /// Lista una carpeta con las subcarpetas primero
+
+    /// Convierte y transforma imágenes en paralelo (admite HEIC/AVIF vía WIC, giro, volteo y recorte)
+    #[command(alias = "convert")]
+    Convertir(Box<ConvertirArgs>),
+
+    /// Encoge vídeos para ajustarlos a un límite estricto en MB (MP4, WebM o GIF)
+    #[command(alias = "shrink")]
+    Encoger(Box<EncogerArgs>),
+
+    /// Convierte archivos de audio o extrae el audio de un vídeo (requiere FFmpeg)
+    Audio(Box<AudioArgs>),
+
+    /// Lista una carpeta con las subcarpetas primero (admite paginación y filtro solo-local)
     Ls {
+        #[arg(default_value = ".")]
         carpeta: PathBuf,
-        #[arg(long, value_enum, default_value = "nombre")]
+        #[arg(long, alias = "sort", value_enum, default_value = "nombre")]
         orden: Order,
+        /// Máximo de entradas a devolver (útil para limitar tokens en carpetas grandes)
+        #[arg(long, alias = "limit")]
+        limite: Option<usize>,
+        /// Desplazamiento inicial para paginar resultados
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        /// Omite archivos OneDrive solo-nube
+        #[arg(long = "solo-local", alias = "local-only")]
+        solo_local: bool,
+        /// Oculta archivos ocultos del sistema
+        #[arg(long = "sin-ocultos", alias = "no-hidden")]
+        sin_ocultos: bool,
     },
-    /// Busca por nombre, con comodines * y ?
-    Buscar {
-        carpeta: PathBuf,
-        patron: String,
-        #[arg(long, default_value_t = 500)]
-        limite: usize,
-    },
+
+    /// Busca por nombre (comodines * y ?) y filtros rápidos en un pase Win32
+    #[command(alias = "search")]
+    Buscar(Box<BuscarArgs>),
+
     /// Calcula SHA-256
     Hash { archivo: PathBuf },
+
     /// Interpreta páginas de PDF y devuelve índices desde cero
+    #[command(alias = "pages")]
     Paginas {
         #[arg(allow_hyphen_values = true)]
         spec: String,
         total: usize,
     },
-    /// Operaciones nativas sobre archivos PDF (info, unir, extraer, rotar)
+
+    /// Operaciones nativas sobre archivos PDF (info, unir, extraer, rotar, texto, firmar)
     Pdf {
         #[command(subcommand)]
-        accion: PdfAction,
+        accion: Box<PdfAction>,
     },
-    /// Convierte datos tabulares en Rust puro (CSV ⇄ JSON ⇄ TSV ⇄ Markdown ⇄ HTML)
-    Datos {
-        #[arg(required = true)]
-        rutas: Vec<PathBuf>,
-        /// Formato de salida: csv, json, tsv, md, html
-        #[arg(short = 'a', long = "a")]
-        formato: String,
-        /// Archivo o carpeta de salida
-        #[arg(short = 'o', long = "salida")]
-        salida: Option<PathBuf>,
-        /// Permite sustituir salidas existentes
-        #[arg(long)]
-        reemplazar: bool,
-    },
+
+    /// Convierte datos tabulares en Rust puro (CSV ⇄ JSON ⇄ TSV ⇄ Markdown ⇄ HTML ⇄ XLSX/ODS)
+    #[command(alias = "data")]
+    Datos(Box<ConvertFileArgs>),
+
     /// Convierte documentos de texto en Rust puro (Markdown → HTML, HTML → MD/TXT)
-    Doc {
-        #[arg(required = true)]
-        rutas: Vec<PathBuf>,
-        /// Formato de salida: html, md, txt
-        #[arg(short = 'a', long = "a")]
-        formato: String,
-        /// Archivo o carpeta de salida
-        #[arg(short = 'o', long = "salida")]
-        salida: Option<PathBuf>,
-        /// Permite sustituir salidas existentes
-        #[arg(long)]
-        reemplazar: bool,
-    },
+    Doc(Box<ConvertFileArgs>),
+
     /// Crea y extrae archivos ZIP en Rust puro (con protección zip-slip)
     Zip {
         #[command(subcommand)]
-        accion: ZipAction,
+        accion: Box<ZipAction>,
     },
+
     /// Radiografía rápida de una carpeta (familias, top pesados y OneDrive solo-nube)
+    #[command(alias = "map")]
     Mapa {
+        #[arg(default_value = ".")]
         carpeta: PathBuf,
         /// Profundidad máxima de subcarpetas (omitir = completa)
-        #[arg(long)]
+        #[arg(long, alias = "depth")]
         profundidad: Option<usize>,
         /// Número de archivos y carpetas más pesados a listar
         #[arg(long, default_value_t = 15)]
         top: usize,
     },
+
     /// Detecta archivos duplicados exactos (tamaño -> hash 4 KB -> SHA-256 paralelo)
+    #[command(alias = "dupes", alias = "duplicates")]
     Duplicados {
+        #[arg(default_value = ".")]
         carpeta: PathBuf,
         /// Tamaño mínimo en KB (por defecto 1 KB)
         #[arg(long = "min-kb", default_value_t = 1)]
         min_kb: u64,
         /// Máximo de grupos de duplicados a devolver
-        #[arg(long, default_value_t = 200)]
+        #[arg(long, alias = "limit", default_value_t = 200)]
         limite: usize,
     },
+
     /// Envía archivos o carpetas a la Papelera de Windows (reversible)
+    #[command(alias = "trash")]
     Papelera {
-        #[arg(required = true)]
         rutas: Vec<PathBuf>,
         /// Muestra el plan sin enviar nada a la Papelera
-        #[arg(long)]
+        #[arg(long, alias = "dry-run")]
         simular: bool,
+        /// Lee rutas adicionales desde stdin (una por línea)
+        #[arg(long)]
+        stdin: bool,
     },
+
     /// Mueve archivos a una carpeta protegiendo colisiones (admite --simular)
+    #[command(alias = "move", alias = "mv")]
     Mover {
-        #[arg(required = true)]
         rutas: Vec<PathBuf>,
-        #[arg(short = 'd', long = "destino")]
+        #[arg(short = 'd', long = "destino", alias = "dest")]
         destino: PathBuf,
         /// Permite sobrescribir archivos existentes en destino
-        #[arg(long)]
+        #[arg(long, alias = "overwrite")]
         reemplazar: bool,
         /// Muestra el plan sin mover ningún archivo
-        #[arg(long)]
+        #[arg(long, alias = "dry-run")]
         simular: bool,
+        /// Lee rutas adicionales desde stdin (una por línea)
+        #[arg(long)]
+        stdin: bool,
     },
+
     /// Renombra un archivo o carpeta de forma segura (admite --simular)
+    #[command(alias = "rename")]
     Renombrar {
         ruta: PathBuf,
         nuevo_nombre: String,
         /// Muestra el plan sin renombrar nada
-        #[arg(long)]
+        #[arg(long, alias = "dry-run")]
         simular: bool,
+    },
+
+    /// Renombra varios archivos atómicamente en dos fases con plantilla ({nombre}, {n:03}, {carpeta}, {ext})
+    #[command(name = "renombrar-lote", alias = "batch-rename")]
+    RenombrarLote {
+        rutas: Vec<PathBuf>,
+        /// Plantilla de nombre (ej. "factura_{n:03}", "{carpeta}_{nombre}")
+        #[arg(short = 'p', long = "plantilla", alias = "template")]
+        plantilla: String,
+        /// Muestra el plan validado sin renombrar ningún archivo
+        #[arg(long, alias = "dry-run")]
+        simular: bool,
+        /// Lee rutas adicionales desde stdin (una por línea)
+        #[arg(long)]
+        stdin: bool,
     },
 }
 
@@ -266,32 +427,83 @@ enum Action {
 enum PdfAction {
     /// Muestra páginas, tamaño y metadatos de uno o más PDF
     Info {
-        #[arg(required = true)]
         rutas: Vec<PathBuf>,
+        #[arg(long)]
+        stdin: bool,
     },
     /// Une varios archivos PDF en uno solo
+    #[command(alias = "merge")]
     Unir {
-        #[arg(required = true)]
         rutas: Vec<PathBuf>,
-        #[arg(short = 'o', long = "salida")]
+        #[arg(short = 'o', long = "salida", alias = "output")]
         salida: PathBuf,
+        #[arg(long)]
+        stdin: bool,
     },
     /// Extrae páginas concretas (ej. "1-3, 5, 8-") a un nuevo PDF
+    #[command(alias = "extract")]
     Extraer {
         archivo: PathBuf,
-        #[arg(long = "paginas", allow_hyphen_values = true)]
+        #[arg(long = "paginas", alias = "pages", allow_hyphen_values = true)]
         paginas: String,
-        #[arg(short = 'o', long = "salida")]
+        #[arg(short = 'o', long = "salida", alias = "output")]
         salida: PathBuf,
     },
     /// Rota las páginas indicadas 90, 180 o 270 grados
+    #[command(alias = "rotate")]
     Rotar {
         archivo: PathBuf,
-        #[arg(long = "grados")]
+        #[arg(long = "grados", alias = "degrees")]
         grados: i64,
-        #[arg(long = "paginas", default_value = "todas", allow_hyphen_values = true)]
+        #[arg(
+            long = "paginas",
+            alias = "pages",
+            default_value = "todas",
+            allow_hyphen_values = true
+        )]
         paginas: String,
-        #[arg(short = 'o', long = "salida")]
+        #[arg(short = 'o', long = "salida", alias = "output")]
+        salida: PathBuf,
+    },
+    /// Extrae texto limpio por rango de páginas (con límite opcional de caracteres para agentes)
+    #[command(alias = "text")]
+    Texto {
+        archivo: PathBuf,
+        /// Rango de páginas (vacío o "todas" = documento completo)
+        #[arg(
+            long = "paginas",
+            alias = "pages",
+            default_value = "",
+            allow_hyphen_values = true
+        )]
+        paginas: String,
+        /// Máximo de caracteres Unicode a devolver (evita desbordar contexto)
+        #[arg(long = "max-chars")]
+        max_chars: Option<usize>,
+    },
+    /// Inserta una firma visual (PNG/imagen) sobre una página del PDF
+    #[command(alias = "sign")]
+    Firmar {
+        archivo: PathBuf,
+        /// Página 1-based donde estampar la firma
+        #[arg(long = "pagina", alias = "page", default_value_t = 1)]
+        pagina: u32,
+        /// Imagen de la firma (recomendado PNG con fondo transparente)
+        #[arg(long = "imagen", alias = "image")]
+        imagen: PathBuf,
+        /// Posición horizontal normalizada 0..1 (origen arriba-izquierda)
+        #[arg(long, default_value_t = 0.62)]
+        x: f32,
+        /// Posición vertical normalizada 0..1 (origen arriba-izquierda)
+        #[arg(long, default_value_t = 0.80)]
+        y: f32,
+        /// Ancho normalizado 0..1 respecto a la página
+        #[arg(long = "ancho", alias = "width", default_value_t = 0.28)]
+        ancho: f32,
+        /// Alto normalizado 0..1 respecto a la página
+        #[arg(long = "alto", alias = "height", default_value_t = 0.10)]
+        alto: f32,
+        #[arg(short = 'o', long = "salida", alias = "output")]
         salida: PathBuf,
     },
 }
@@ -299,23 +511,44 @@ enum PdfAction {
 #[derive(Subcommand)]
 enum ZipAction {
     /// Comprime archivos o carpetas en un archivo ZIP (omite OneDrive CLOUD_ONLY)
+    #[command(alias = "create")]
     Crear {
-        #[arg(required = true)]
         rutas: Vec<PathBuf>,
-        #[arg(short = 'o', long = "salida")]
+        #[arg(short = 'o', long = "salida", alias = "output")]
         salida: PathBuf,
+        #[arg(long)]
+        stdin: bool,
     },
     /// Extrae un archivo ZIP con protección estricta contra zip-slip
+    #[command(alias = "extract")]
     Extraer {
         archivo: PathBuf,
-        #[arg(short = 'o', long = "salida")]
+        #[arg(short = 'o', long = "salida", alias = "output")]
         salida: Option<PathBuf>,
     },
 }
 
-fn expand(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
+fn collect_input_paths(mut rutas: Vec<PathBuf>, from_stdin: bool) -> Result<Vec<PathBuf>> {
+    if from_stdin {
+        let stdin = io::stdin();
+        for line in stdin.lock().lines() {
+            let line = line?;
+            let trimmed = line.trim().trim_matches('"');
+            if !trimmed.is_empty() {
+                rutas.push(PathBuf::from(trimmed));
+            }
+        }
+    }
+    if rutas.is_empty() {
+        return Err("Debes indicar al menos una ruta (o pasar rutas por --stdin).".into());
+    }
+    Ok(rutas)
+}
+
+fn expand(paths: Vec<PathBuf>, allow_cloud: bool) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     let mut seen = HashSet::new();
+    let mut skipped_cloud = 0usize;
     for p in paths {
         let text = p.to_string_lossy();
         let matches = if !p.exists() && text.contains(['*', '?', '[']) {
@@ -335,6 +568,10 @@ fn expand(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
         }
         for path in matches {
             let mut add = |file: &Path| -> io::Result<()> {
+                if !allow_cloud && is_cloud_only(file) {
+                    skipped_cloud += 1;
+                    return Ok(());
+                }
                 if seen.insert(file.canonicalize()?) {
                     files.push(std::path::absolute(file)?)
                 }
@@ -359,6 +596,12 @@ fn expand(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
         }
     }
     if files.is_empty() {
+        if skipped_cloud > 0 {
+            return Err(format!(
+                "Se omitieron {skipped_cloud} archivo(s) OneDrive solo-nube (CLOUD_ONLY). Usa --incluir-nube si realmente quieres descargarlos."
+            )
+            .into());
+        }
         return Err("No se encontraron archivos.".into());
     }
     Ok(files)
@@ -369,7 +612,12 @@ fn info(path: &Path) -> Result<Value> {
     let meta = match kind {
         Some(Kind::Image) => probe(path).map(|p| json!(p)),
         Some(Kind::Pdf) => pdf_info(path).map(|p| json!(p)),
-        Some(Kind::Data) if matches!(ext_of(path).as_str(), "csv" | "tsv" | "json") => {
+        Some(Kind::Data)
+            if matches!(
+                ext_of(path).as_str(),
+                "csv" | "tsv" | "json" | "xlsx" | "xls" | "ods"
+            ) =>
+        {
             describe_table(path).map(|t| json!(t))
         }
         Some(Kind::Audio | Kind::Video) => navaja_media::ffprobe(path)
@@ -377,7 +625,13 @@ fn info(path: &Path) -> Result<Value> {
         _ => Ok(json!({})),
     }
     .unwrap_or_else(|e| json!({"error":e.to_string()}));
-    Ok(json!({"path":path,"kind":kind,"size":fs::metadata(path)?.len(),"meta":meta}))
+    Ok(json!({
+        "path": path,
+        "kind": kind,
+        "size": fs::metadata(path)?.len(),
+        "cloud_only": is_cloud_only(path),
+        "meta": meta
+    }))
 }
 
 fn print_json(data: &impl serde::Serialize) -> Result<()> {
@@ -390,6 +644,7 @@ fn print_json(data: &impl serde::Serialize) -> Result<()> {
 
 fn run(cli: Cli) -> Result<bool> {
     let json = cli.json;
+    let allow_cloud = cli.incluir_nube;
     match cli.command {
         Action::Formatos { familia } => {
             let mut rows = Vec::new();
@@ -400,20 +655,23 @@ fn run(cli: Cli) -> Result<bool> {
                 {
                     continue;
                 }
-                let targets = match f.kind {
-                    Kind::Image => TARGETS,
-                    Kind::Data => DATA_TARGETS,
-                    Kind::Document => DOC_TARGETS,
-                    _ => &[],
+                let (op_label, targets): (&str, &[&str]) = match f.kind {
+                    Kind::Image => ("image.convert", TARGETS),
+                    Kind::Video => ("video.encoger", &["mp4", "webm", "gif"]),
+                    Kind::Audio => ("audio.convert", AUDIO_TARGETS),
+                    Kind::Pdf => ("pdf", &["info", "unir", "extraer", "rotar", "texto", "firmar"]),
+                    Kind::Data => ("data.convert", DATA_TARGETS),
+                    Kind::Document => ("doc.convert", DOC_TARGETS),
+                    Kind::Model3d => ("model3d", &[]),
                 };
                 if json {
                     rows.push(
-                        json!({"kind":f.kind,"label":f.label,"exts":f.exts,"targets":targets}),
+                        json!({"kind": f.kind, "label": f.label, "op": op_label, "exts": f.exts, "targets": targets}),
                     );
                 } else {
                     println!("{}  ({})  {}", f.id, f.label, f.exts.join(" "));
                     if !targets.is_empty() {
-                        println!("  image.convert → {}", targets.join(" "))
+                        println!("  {op_label} → {}", targets.join(" "))
                     }
                 }
             }
@@ -427,9 +685,10 @@ fn run(cli: Cli) -> Result<bool> {
                 print_json(&rows)?
             }
         }
-        Action::Info { rutas } => {
+        Action::Info { rutas, stdin } => {
+            let raw = collect_input_paths(rutas, stdin)?;
             let mut rows = Vec::new();
-            for p in expand(rutas)? {
+            for p in expand(raw, allow_cloud)? {
                 let row = info(&p)?;
                 if json {
                     rows.push(row)
@@ -447,17 +706,24 @@ fn run(cli: Cli) -> Result<bool> {
                 print_json(&rows)?
             }
         }
-        Action::Convertir {
-            rutas,
-            formato,
-            carpeta,
-            calidad,
-            max_lado,
-            fondo,
-            reemplazar,
-        } => {
+        Action::Convertir(boxed) => {
+            let ConvertirArgs {
+                rutas,
+                formato,
+                carpeta,
+                calidad,
+                max_lado,
+                fondo,
+                rotar,
+                voltear_h,
+                voltear_v,
+                recortar,
+                reemplazar,
+                stdin,
+            } = *boxed;
             let start = Instant::now();
-            let paths = expand(rutas)?;
+            let raw = collect_input_paths(rutas, stdin)?;
+            let paths = expand(raw, allow_cloud)?;
             let opts = Options {
                 quality: calidad,
                 max_side: max_lado,
@@ -465,7 +731,19 @@ fn run(cli: Cli) -> Result<bool> {
                 output_dir: carpeta,
                 overwrite: reemplazar,
             };
-            let results = convert_batch(&paths, &formato, &opts)?;
+            let transform = Transform {
+                rotate: rotar,
+                flip_h: voltear_h,
+                flip_v: voltear_v,
+                crop: recortar,
+            };
+            let has_transform =
+                transform.rotate != 0 || transform.flip_h || transform.flip_v || transform.crop.is_some();
+            let results = if has_transform {
+                convert_batch_with_transform(&paths, &formato, &opts, &transform)?
+            } else {
+                convert_batch(&paths, &formato, &opts)?
+            };
             let ok = results.iter().all(|r| r.is_ok());
             let mut jobs = Vec::new();
             for (p, result) in paths.iter().zip(results) {
@@ -485,19 +763,22 @@ fn run(cli: Cli) -> Result<bool> {
             }
             return Ok(ok);
         }
-        Action::Encoger {
-            rutas,
-            preset,
-            mb,
-            formato,
-            sin_gpu,
-            mantener_fps,
-            copiar,
-            carpeta,
-            reemplazar,
-        } => {
+        Action::Encoger(boxed) => {
+            let EncogerArgs {
+                rutas,
+                preset,
+                mb,
+                formato,
+                sin_gpu,
+                mantener_fps,
+                copiar,
+                carpeta,
+                reemplazar,
+                stdin,
+            } = *boxed;
             let start = Instant::now();
-            let paths = expand(rutas)?;
+            let raw = collect_input_paths(rutas, stdin)?;
+            let paths = expand(raw, allow_cloud)?;
             let target = match (preset, mb) {
                 (_, Some(val)) => TargetLimit::custom_mb(val).map_err(io::Error::other)?,
                 (Some(p), None) => TargetLimit::Preset(p.into()),
@@ -584,8 +865,89 @@ fn run(cli: Cli) -> Result<bool> {
             }
             return Ok(ok);
         }
-        Action::Ls { carpeta, orden } => {
+        Action::Audio(boxed) => {
+            let AudioArgs {
+                rutas,
+                formato,
+                bitrate,
+                carpeta,
+                reemplazar,
+                stdin,
+            } = *boxed;
+            let start = Instant::now();
+            let raw = collect_input_paths(rutas, stdin)?;
+            let paths = expand(raw, allow_cloud)?;
+            let opts = AudioConvertOptions {
+                bitrate_kbps: bitrate,
+                output_dir: carpeta,
+                overwrite: reemplazar,
+            };
+            let results = convert_audio_batch(&paths, &formato, &opts)?;
+            let ok = results.iter().all(|r| r.is_ok());
+            let mut jobs = Vec::with_capacity(paths.len());
+            for (p, result) in paths.iter().zip(results) {
+                match result {
+                    Ok(res) => {
+                        if json {
+                            jobs.push(json!({
+                                "op": "audio.convert",
+                                "inputs": [p],
+                                "target": res.target,
+                                "status": "done",
+                                "outputs": [res.output],
+                                "result": res,
+                                "error": Value::Null,
+                            }));
+                        } else {
+                            println!(
+                                "{} → {}  [{} · {} ms]",
+                                p.display(),
+                                res.output.display(),
+                                size_change(res.input_bytes, res.output_bytes),
+                                res.elapsed_ms
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        if json {
+                            jobs.push(json!({
+                                "op": "audio.convert",
+                                "inputs": [p],
+                                "target": formato,
+                                "status": "error",
+                                "outputs": [],
+                                "error": e.to_string(),
+                            }));
+                        } else {
+                            eprintln!("{} · {e}", p.display());
+                        }
+                    }
+                }
+            }
+            if json {
+                print_json(&json!({
+                    "ok": ok,
+                    "seconds": start.elapsed().as_secs_f64(),
+                    "jobs": jobs
+                }))?;
+            }
+            return Ok(ok);
+        }
+        Action::Ls {
+            carpeta,
+            orden,
+            limite,
+            offset,
+            solo_local,
+            sin_ocultos,
+        } => {
             let mut entries = list_dir(&carpeta)?;
+            if solo_local {
+                entries.retain(|e| (e.1 & F_CLOUD) == 0);
+            }
+            if sin_ocultos {
+                entries.retain(|e| (e.1 & F_HIDDEN) == 0);
+            }
             sort_entries(
                 &mut entries,
                 match orden {
@@ -594,6 +956,11 @@ fn run(cli: Cli) -> Result<bool> {
                     Order::Fecha => Sort::Date,
                 },
             );
+            let entries: Vec<_> = entries
+                .into_iter()
+                .skip(offset)
+                .take(limite.unwrap_or(usize::MAX))
+                .collect();
             if json {
                 print_json(&entries)?
             } else {
@@ -608,23 +975,68 @@ fn run(cli: Cli) -> Result<bool> {
                 out.flush()?;
             }
         }
-        Action::Buscar {
-            carpeta,
-            patron,
-            limite,
-        } => {
-            let paths = search_dir(&carpeta, &patron, limite)?;
-            if json {
-                print_json(&paths)?
-            } else {
-                let mut out = io::BufWriter::with_capacity(262_144, io::stdout().lock());
-                for path in paths {
-                    writeln!(out, "{}", path.display())?;
+        Action::Buscar(boxed) => {
+            let BuscarArgs {
+                carpeta,
+                patron,
+                limite,
+                exts,
+                min_kb,
+                max_kb,
+                dias,
+                solo_local,
+            } = *boxed;
+            let has_filters = !exts.is_empty()
+                || min_kb.is_some()
+                || max_kb.is_some()
+                || dias.is_some()
+                || solo_local;
+            if has_filters {
+                let modified_after = dias.map(|d| {
+                    let now = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|t| t.as_secs() as i64)
+                        .unwrap_or(0);
+                    now.saturating_sub((d as i64).saturating_mul(86_400))
+                });
+                let filter = SearchFilter {
+                    exts,
+                    min_bytes: min_kb.map(|k| k.saturating_mul(1024)),
+                    max_bytes: max_kb.map(|k| k.saturating_mul(1024)),
+                    modified_after,
+                    only_local: solo_local,
+                    only_files: false,
+                };
+                let hits = search_dir_filtered(&carpeta, &patron, limite, filter)?;
+                if json {
+                    print_json(&hits)?;
+                } else {
+                    let mut out = io::BufWriter::with_capacity(262_144, io::stdout().lock());
+                    for h in hits {
+                        writeln!(out, "{:>10}  {}", human_size(h.size), h.path.display())?;
+                    }
+                    out.flush()?;
                 }
-                out.flush()?;
+            } else {
+                let paths = search_dir(&carpeta, &patron, limite)?;
+                if json {
+                    print_json(&paths)?
+                } else {
+                    let mut out = io::BufWriter::with_capacity(262_144, io::stdout().lock());
+                    for path in paths {
+                        writeln!(out, "{}", path.display())?;
+                    }
+                    out.flush()?;
+                }
             }
         }
         Action::Hash { archivo } => {
+            if !allow_cloud && is_cloud_only(&archivo) {
+                return Err(
+                    "Archivo OneDrive solo-nube (CLOUD_ONLY): hash omitido. Usa --incluir-nube para forzar."
+                        .into(),
+                );
+            }
             let hash = sha256_file(&archivo)?;
             if json {
                 print_json(&json!({"path":archivo,"sha256":hash}))?
@@ -647,9 +1059,10 @@ fn run(cli: Cli) -> Result<bool> {
                 )
             }
         }
-        Action::Pdf { accion } => match accion {
-            PdfAction::Info { rutas } => {
-                let paths = expand(rutas)?;
+        Action::Pdf { accion } => match *accion {
+            PdfAction::Info { rutas, stdin } => {
+                let raw = collect_input_paths(rutas, stdin)?;
+                let paths = expand(raw, allow_cloud)?;
                 let mut rows = Vec::with_capacity(paths.len());
                 for p in &paths {
                     let meta = pdf_info(p)?;
@@ -672,8 +1085,13 @@ fn run(cli: Cli) -> Result<bool> {
                     print_json(&rows)?;
                 }
             }
-            PdfAction::Unir { rutas, salida } => {
-                let paths = expand(rutas)?;
+            PdfAction::Unir {
+                rutas,
+                salida,
+                stdin,
+            } => {
+                let raw = collect_input_paths(rutas, stdin)?;
+                let paths = expand(raw, allow_cloud)?;
                 let res = pdf_merge(&paths, &salida)?;
                 if json {
                     print_json(&json!({ "ok": true, "op": "pdf.merge", "result": res }))?;
@@ -727,15 +1145,78 @@ fn run(cli: Cli) -> Result<bool> {
                     );
                 }
             }
+            PdfAction::Texto {
+                archivo,
+                paginas,
+                max_chars,
+            } => {
+                let res = pdf_extract_text_pages(&archivo, &paginas, max_chars)?;
+                if json {
+                    print_json(&res)?;
+                } else {
+                    let mut out = io::BufWriter::with_capacity(65_536, io::stdout().lock());
+                    for p in &res.pages {
+                        writeln!(out, "--- Página {} ---", p.page)?;
+                        writeln!(out, "{}", p.text)?;
+                    }
+                    if res.truncated {
+                        writeln!(out, "[texto truncado por --max-chars]")?;
+                    }
+                    out.flush()?;
+                }
+            }
+            PdfAction::Firmar {
+                archivo,
+                pagina,
+                imagen,
+                x,
+                y,
+                ancho,
+                alto,
+                salida,
+            } => {
+                if !allow_cloud && is_cloud_only(&imagen) {
+                    return Err(
+                        "Imagen de firma solo en la nube (OneDrive CLOUD_ONLY): omitida.".into(),
+                    );
+                }
+                let file = File::open(&imagen)?;
+                let dyn_img = decode_oriented(BufReader::new(file))?;
+                let rgba = dyn_img.to_rgba8();
+                let (w, h) = rgba.dimensions();
+                let rect = PdfSignatureRect {
+                    x,
+                    y,
+                    width: ancho,
+                    height: alto,
+                };
+                let res =
+                    pdf_add_signature_rgba(&archivo, pagina, rgba.as_raw(), w, h, rect, &salida)?;
+                if json {
+                    print_json(&json!({ "ok": true, "op": "pdf.sign", "result": res }))?;
+                } else {
+                    println!(
+                        "{} → {}  [firmado pág. {} · {} · {} ms]",
+                        archivo.display(),
+                        res.output.display(),
+                        pagina,
+                        human_size(res.bytes),
+                        res.elapsed_ms
+                    );
+                }
+            }
         },
-        Action::Datos {
-            rutas,
-            formato,
-            salida,
-            reemplazar,
-        } => {
+        Action::Datos(boxed) => {
+            let ConvertFileArgs {
+                rutas,
+                formato,
+                salida,
+                reemplazar,
+                stdin,
+            } = *boxed;
             let start = Instant::now();
-            let paths = expand(rutas)?;
+            let raw = collect_input_paths(rutas, stdin)?;
+            let paths = expand(raw, allow_cloud)?;
             let multi = paths.len() > 1;
             if multi && let Some(dir) = &salida {
                 fs::create_dir_all(dir)?;
@@ -743,12 +1224,7 @@ fn run(cli: Cli) -> Result<bool> {
             let mut ok = true;
             let mut jobs = Vec::with_capacity(paths.len());
             for p in &paths {
-                let target_out = if multi {
-                    salida.as_deref()
-                } else {
-                    salida.as_deref()
-                };
-                match convert_data_file(p, &formato, target_out, reemplazar) {
+                match convert_data_file(p, &formato, salida.as_deref(), reemplazar) {
                     Ok(res) => {
                         if json {
                             jobs.push(json!({
@@ -796,14 +1272,17 @@ fn run(cli: Cli) -> Result<bool> {
             }
             return Ok(ok);
         }
-        Action::Doc {
-            rutas,
-            formato,
-            salida,
-            reemplazar,
-        } => {
+        Action::Doc(boxed) => {
+            let ConvertFileArgs {
+                rutas,
+                formato,
+                salida,
+                reemplazar,
+                stdin,
+            } = *boxed;
             let start = Instant::now();
-            let paths = expand(rutas)?;
+            let raw = collect_input_paths(rutas, stdin)?;
+            let paths = expand(raw, allow_cloud)?;
             let multi = paths.len() > 1;
             if multi && let Some(dir) = &salida {
                 fs::create_dir_all(dir)?;
@@ -859,9 +1338,14 @@ fn run(cli: Cli) -> Result<bool> {
             }
             return Ok(ok);
         }
-        Action::Zip { accion } => match accion {
-            ZipAction::Crear { rutas, salida } => {
-                let res = zip_create(&rutas, &salida)?;
+        Action::Zip { accion } => match *accion {
+            ZipAction::Crear {
+                rutas,
+                salida,
+                stdin,
+            } => {
+                let raw = collect_input_paths(rutas, stdin)?;
+                let res = zip_create(&raw, &salida)?;
                 if json {
                     print_json(&json!({ "ok": true, "op": "zip.create", "result": res }))?;
                 } else {
@@ -952,8 +1436,13 @@ fn run(cli: Cli) -> Result<bool> {
                 }
             }
         }
-        Action::Papelera { rutas, simular } => {
-            let plan = safe_trash(&rutas, simular)?;
+        Action::Papelera {
+            rutas,
+            simular,
+            stdin,
+        } => {
+            let raw = collect_input_paths(rutas, stdin)?;
+            let plan = safe_trash(&raw, simular)?;
             if json {
                 print_json(&plan)?;
             } else if simular {
@@ -973,8 +1462,10 @@ fn run(cli: Cli) -> Result<bool> {
             destino,
             reemplazar,
             simular,
+            stdin,
         } => {
-            let steps = move_entries(&rutas, &destino, reemplazar, simular)?;
+            let raw = collect_input_paths(rutas, stdin)?;
+            let steps = move_entries(&raw, &destino, reemplazar, simular)?;
             if json {
                 print_json(&json!({ "ok": true, "dry_run": simular, "steps": steps }))?;
             } else {
@@ -997,18 +1488,80 @@ fn run(cli: Cli) -> Result<bool> {
                 println!("{prefix}{} → {}", step.from, step.to);
             }
         }
+        Action::RenombrarLote {
+            rutas,
+            plantilla,
+            simular,
+            stdin,
+        } => {
+            let raw = collect_input_paths(rutas, stdin)?;
+            let paths = expand(raw, allow_cloud)?;
+            if simular {
+                let plan = batch_rename_plan(&paths, &plantilla);
+                if json {
+                    print_json(&json!({ "ok": plan.ok, "dry_run": true, "plan": plan }))?;
+                } else {
+                    for it in &plan.items {
+                        if let Some(err) = &it.error {
+                            eprintln!("[ERROR] {} → {}: {}", it.old_name, it.new_name, err);
+                        } else if it.changed {
+                            println!("[SIMULACIÓN] {} → {}", it.old_name, it.new_name);
+                        } else {
+                            println!("[SIN CAMBIO] {}", it.old_name);
+                        }
+                    }
+                }
+                return Ok(plan.ok);
+            }
+            let res = batch_rename_apply(&paths, &plantilla)?;
+            if json {
+                print_json(&json!({ "ok": true, "dry_run": false, "result": res }))?;
+            } else {
+                for (from, to) in &res.renamed {
+                    println!("{from} → {to}");
+                }
+                println!(
+                    "Renombrados {} elemento(s){}.",
+                    res.count,
+                    if res.two_phase { " (en dos fases)" } else { "" }
+                );
+            }
+        }
     }
     Ok(true)
 }
+
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let wants_json = std::env::args_os().any(|a| a == "--json");
+    let cli = match Cli::try_parse() {
+        Ok(c) => c,
+        Err(err) => {
+            if matches!(
+                err.kind(),
+                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+            ) {
+                let _ = err.print();
+                return ExitCode::SUCCESS;
+            }
+            if wants_json {
+                let _ = print_json(&json!({
+                    "ok": false,
+                    "code": 2,
+                    "error": err.to_string().trim()
+                }));
+            } else {
+                let _ = err.print();
+            }
+            return ExitCode::from(2);
+        }
+    };
     let json = cli.json;
     match run(cli) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(e) => {
             if json {
-                let _ = print_json(&json!({"ok":false,"error":e.to_string()}));
+                let _ = print_json(&json!({"ok": false, "code": 1, "error": e.to_string()}));
             } else {
                 eprintln!("Error · {e}")
             }

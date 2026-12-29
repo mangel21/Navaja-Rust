@@ -129,6 +129,8 @@ struct PdfPageCacheKey {
 const PLAN_CACHE_CAP: usize = 64;
 const URL_CACHE_CAP: usize = 128;
 const PDF_PAGE_CACHE_CAP: usize = 48;
+const IMAGE_CACHE_CAP: usize = 16;
+const IMAGE_CACHE_BYTES: usize = 128 * 1024 * 1024;
 
 pub type ShellIconProvider = Arc<dyn Fn(&Path, i32) -> Option<Arc<Vec<u8>>> + Send + Sync>;
 
@@ -141,6 +143,7 @@ struct ServerRegistry {
     pdf_url_order: VecDeque<VersionKey>,
     pdf_page_cache: HashMap<PdfPageCacheKey, Arc<Vec<u8>>>,
     pdf_page_order: VecDeque<PdfPageCacheKey>,
+    images: VecDeque<(VersionKey, Arc<Vec<u8>>)>,
     plan_by_version: HashMap<VersionKey, PlaybackAnalysis>,
     plan_order: VecDeque<VersionKey>,
     shell_icon_route: String,
@@ -666,6 +669,37 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
+fn image_png(path: &Path, reg: &RwLock<ServerRegistry>) -> io::Result<Arc<Vec<u8>>> {
+    let (size, mtime_ms) = file_version(path)?;
+    let key = VersionKey {
+        path: path.to_string_lossy().into_owned(),
+        size,
+        mtime_ms,
+    };
+    {
+        let images = &mut reg.write().unwrap().images;
+        if let Some(i) = images.iter().position(|(k, _)| k == &key) {
+            let (_, hit) = images.remove(i).unwrap();
+            images.push_back((key, hit.clone()));
+            return Ok(hit);
+        }
+    }
+
+    // La decodificación a resolución completa no debe bloquear otras peticiones.
+    let png = Arc::new(navaja_image::decode_to_png_bytes(path, 0)?);
+    if png.len() <= IMAGE_CACHE_BYTES {
+        let images = &mut reg.write().unwrap().images;
+        images.retain(|(k, _)| k != &key);
+        images.push_back((key, png.clone()));
+        while images.len() > IMAGE_CACHE_CAP
+            || images.iter().map(|(_, p)| p.len()).sum::<usize>() > IMAGE_CACHE_BYTES
+        {
+            images.pop_front();
+        }
+    }
+    Ok(png)
+}
+
 fn serve(req: Request, reg: &RwLock<ServerRegistry>) -> io::Result<()> {
     if *req.method() == Method::Options {
         let headers = vec![
@@ -824,50 +858,70 @@ fn serve(req: Request, reg: &RwLock<ServerRegistry>) -> io::Result<()> {
             res
         }
         ResourceEntry::File(path) => {
-            let Ok(mut file) = File::open(&path) else {
+            if is_cloud_only(&path) {
+                return req.respond(Response::empty(404));
+            }
+            if matches!(ext_of(&path).as_str(), "heic" | "heif") {
+                let Ok(png) = image_png(&path, reg) else {
+                    return req.respond(
+                        Response::empty(422)
+                            .with_header(header("Access-Control-Allow-Origin", "*")),
+                    );
+                };
+                return serve_bytes(
+                    req,
+                    io::Cursor::new(png.as_slice()),
+                    png.len() as u64,
+                    "image/png",
+                );
+            }
+            let Ok(file) = File::open(&path) else {
                 return req.respond(Response::empty(404));
             };
             let len = file.metadata()?.len();
-            let mut headers = vec![
-                header("Accept-Ranges", "bytes"),
-                header("Cache-Control", "private, max-age=3600, immutable"),
-                header("Content-Type", mime_type(&path)),
-                header("Access-Control-Allow-Origin", "*"),
-                header(
-                    "Access-Control-Expose-Headers",
-                    "Content-Range, Accept-Ranges, Content-Length",
-                ),
-                header("Timing-Allow-Origin", "*"),
-            ];
-            let (status, count) =
-                if let Some(h) = req.headers().iter().find(|h| h.field.equiv("Range")) {
-                    let Some((start, end)) = range(h.value.as_str(), len) else {
-                        return req.respond(
-                            Response::empty(416)
-                                .with_header(header("Content-Range", &format!("bytes */{len}"))),
-                        );
-                    };
-                    file.seek(SeekFrom::Start(start))?;
-                    headers.push(header(
-                        "Content-Range",
-                        &format!("bytes {start}-{end}/{len}"),
-                    ));
-                    (206, end - start + 1)
-                } else {
-                    (200, len)
-                };
-            req.respond(
-                Response::new(
-                    StatusCode(status),
-                    headers,
-                    file.take(count),
-                    usize::try_from(count).ok(),
-                    None,
-                )
-                .with_chunked_threshold(usize::MAX),
-            )
+            serve_bytes(req, file, len, mime_type(&path))
         }
     }
+}
+
+fn serve_bytes(req: Request, mut file: impl Read + Seek, len: u64, mime: &str) -> io::Result<()> {
+    let mut headers = vec![
+        header("Accept-Ranges", "bytes"),
+        header("Cache-Control", "private, max-age=3600, immutable"),
+        header("Content-Type", mime),
+        header("Access-Control-Allow-Origin", "*"),
+        header(
+            "Access-Control-Expose-Headers",
+            "Content-Range, Accept-Ranges, Content-Length",
+        ),
+        header("Timing-Allow-Origin", "*"),
+    ];
+    let (status, count) = if let Some(h) = req.headers().iter().find(|h| h.field.equiv("Range")) {
+        let Some((start, end)) = range(h.value.as_str(), len) else {
+            return req.respond(
+                Response::empty(416)
+                    .with_header(header("Content-Range", &format!("bytes */{len}"))),
+            );
+        };
+        file.seek(SeekFrom::Start(start))?;
+        headers.push(header(
+            "Content-Range",
+            &format!("bytes {start}-{end}/{len}"),
+        ));
+        (206, end - start + 1)
+    } else {
+        (200, len)
+    };
+    req.respond(
+        Response::new(
+            StatusCode(status),
+            headers,
+            file.take(count),
+            usize::try_from(count).ok(),
+            None,
+        )
+        .with_chunked_threshold(usize::MAX),
+    )
 }
 
 pub fn ffprobe(path: &Path) -> io::Result<Option<Value>> {

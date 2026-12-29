@@ -163,3 +163,153 @@ fn datos_doc_and_zip_subcommands() {
     assert_eq!(ze["result"]["files"], 2);
     assert!(dir.join("out_zip").join("nota.md").exists());
 }
+
+#[test]
+fn v11_agent_cli_features() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+
+    // 1. Transformaciones de imagen (crop + rotate) y alias en inglés
+    image::RgbaImage::new(20, 10)
+        .save(dir.join("foto.png"))
+        .unwrap();
+    let conv = invoke(
+        dir,
+        &[
+            "convert",
+            "foto.png",
+            "--to",
+            "png",
+            "--output",
+            "edit",
+            "--crop",
+            "2,1,12,6",
+            "--rotate",
+            "90",
+            "--flip-h",
+        ],
+        true,
+    );
+    assert_eq!(conv["ok"], true);
+    let edited = dir.join("edit").join("foto.png");
+    let meta = invoke(dir, &["info", edited.to_str().unwrap()], true);
+    // 12x6 rotado 90° -> 6x12
+    assert_eq!(meta[0]["meta"]["width"], 6);
+    assert_eq!(meta[0]["meta"]["height"], 12);
+
+    // 2. Datos XLSX roundtrip
+    let csv_path = dir.join("ventas.csv");
+    std::fs::write(&csv_path, "Producto,Precio\nCable,12.5\nSensor,30\n").unwrap();
+    let x1 = invoke(dir, &["data", "ventas.csv", "--to", "xlsx", "-o", "ventas.xlsx"], true);
+    assert_eq!(x1["ok"], true);
+    let x2 = invoke(dir, &["data", "ventas.xlsx", "--to", "json", "-o", "ventas.json"], true);
+    assert_eq!(x2["ok"], true);
+    assert!(std::fs::read_to_string(dir.join("ventas.json")).unwrap().contains("Sensor"));
+
+    // 3. PDF texto (con --max-chars) y firma visual (pdf sign)
+    let pdf_path = dir.join("doc.pdf");
+    navaja_pdf::create_synthetic_pdf(&pdf_path, 2, Some("Contrato"), None).unwrap();
+    let txt = invoke(
+        dir,
+        &["pdf", "text", "doc.pdf", "--pages", "1-2", "--max-chars", "20"],
+        true,
+    );
+    assert_eq!(txt["total_pages"], 2);
+    assert_eq!(txt["extracted_pages"], 2);
+
+    let sig_png = dir.join("firma.png");
+    let mut sig_img = image::RgbaImage::new(40, 20);
+    for px in sig_img.pixels_mut() {
+        *px = image::Rgba([20, 20, 140, 220]);
+    }
+    sig_img.save(&sig_png).unwrap();
+    let signed = invoke(
+        dir,
+        &[
+            "pdf",
+            "sign",
+            "doc.pdf",
+            "--page",
+            "1",
+            "--image",
+            "firma.png",
+            "--x",
+            "0.5",
+            "--y",
+            "0.7",
+            "--width",
+            "0.3",
+            "--height",
+            "0.1",
+            "-o",
+            "doc-firmado.pdf",
+        ],
+        true,
+    );
+    assert_eq!(signed["ok"], true);
+    assert!(dir.join("doc-firmado.pdf").exists());
+
+    // 4. Renombrado en lote (dry-run + aplicar), paginación de ls y búsqueda filtrada
+    std::fs::write(dir.join("a.txt"), vec![b'x'; 2048]).unwrap();
+    std::fs::write(dir.join("b.txt"), vec![b'y'; 4096]).unwrap();
+
+    let br_dry = invoke(
+        dir,
+        &["batch-rename", "a.txt", "b.txt", "--template", "doc_{n:02}", "--dry-run"],
+        true,
+    );
+    assert_eq!(br_dry["ok"], true);
+    assert_eq!(br_dry["dry_run"], true);
+    assert!(dir.join("a.txt").exists());
+
+    let br_apply = invoke(
+        dir,
+        &["batch-rename", "a.txt", "b.txt", "--template", "doc_{n:02}"],
+        true,
+    );
+    assert_eq!(br_apply["ok"], true);
+    assert!(dir.join("doc_01.txt").exists());
+    assert!(dir.join("doc_02.txt").exists());
+
+    let ls_page = invoke(dir, &["ls", ".", "--limit", "2", "--offset", "1", "--local-only"], true);
+    assert_eq!(ls_page.as_array().unwrap().len(), 2);
+
+    let search_filt = invoke(
+        dir,
+        &["search", ".", "*", "--ext", "txt", "--min-kb", "3", "--local-only"],
+        true,
+    );
+    let hits = search_filt.as_array().unwrap();
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0]["path"].as_str().unwrap().ends_with("doc_02.txt"));
+
+    // 5. Error de sintaxis clap en modo --json devuelve JSON con code 2
+    let bad = Command::new(env!("CARGO_BIN_EXE_navaja"))
+        .current_dir(dir)
+        .args(["--json", "convertir", "--flag-inexistente"])
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+    let bad_json: Value = serde_json::from_slice(&bad.stdout).unwrap();
+    assert_eq!(bad_json["ok"], false);
+    assert_eq!(bad_json["code"], 2);
+
+    // 6. --stdin para listas de rutas
+    use std::io::Write;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_navaja"))
+        .current_dir(dir)
+        .args(["--json", "info", "--stdin"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin, "doc_01.txt").unwrap();
+        writeln!(stdin, "doc_02.txt").unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let stdin_json: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(stdin_json.as_array().unwrap().len(), 2);
+}

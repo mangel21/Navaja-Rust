@@ -133,4 +133,173 @@ fn exif_orientation_respected_on_probe_and_convert() {
     let left_px = decoded.get_pixel(2, 12);
     assert!(right_px[0] > 170 && right_px[2] < 80, "right={right_px:?}");
     assert!(left_px[2] > 170 && left_px[0] < 80, "left={left_px:?}");
+
+    let transform = Transform {
+        crop: Some(CropRect {
+            x: 6,
+            y: 12,
+            width: 6,
+            height: 12,
+        }),
+        rotate: 90,
+        ..Default::default()
+    };
+    let opts = Options {
+        max_side: 6,
+        ..Default::default()
+    };
+    let output = transform_image(&oriented_jpg, "png", &opts, &transform).unwrap();
+    let cropped = image::open(output).unwrap().into_rgb8();
+    assert_eq!(cropped.dimensions(), (6, 3));
+    assert!(cropped.get_pixel(3, 1)[0] > 170);
+}
+
+#[test]
+fn transforms_match_clockwise_pixel_order_and_legacy_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("orden.png");
+    let pixels = RgbaImage::from_fn(3, 2, |x, y| Rgba([(1 + x + y * 3) as u8, 0, 0, 255]));
+    pixels.save(&src).unwrap();
+    let opts = Options {
+        quality: 85,
+        max_side: 0,
+        background: [255; 3],
+        output_dir: None,
+        overwrite: true,
+    };
+    let inputs = std::slice::from_ref(&src);
+    for (rotate, flip_h, flip_v, expected) in [
+        (0, false, false, [1, 2, 3, 4, 5, 6]),
+        (90, false, false, [4, 1, 5, 2, 6, 3]),
+        (180, false, false, [6, 5, 4, 3, 2, 1]),
+        (270, false, false, [3, 6, 2, 5, 1, 4]),
+        (0, true, false, [3, 2, 1, 6, 5, 4]),
+        (0, false, true, [4, 5, 6, 1, 2, 3]),
+    ] {
+        let transform = Transform {
+            rotate,
+            flip_h,
+            flip_v,
+            crop: None,
+        };
+        let out = transform_image(&src, "png", &opts, &transform).unwrap();
+        let actual = image::open(&out).unwrap().into_rgba8();
+        assert_eq!(
+            actual.dimensions(),
+            if rotate % 180 == 0 { (3, 2) } else { (2, 3) }
+        );
+        assert_eq!(actual.pixels().map(|p| p[0]).collect::<Vec<_>>(), expected);
+        if transform == Transform::default() {
+            let old = convert_batch(inputs, "png", &opts)
+                .unwrap()
+                .pop()
+                .unwrap()
+                .unwrap();
+            assert_eq!(fs::read(old).unwrap(), fs::read(out).unwrap());
+        }
+    }
+    let transform = Transform {
+        crop: Some(CropRect {
+            x: 1,
+            y: 0,
+            width: 2,
+            height: 2,
+        }),
+        flip_h: true,
+        rotate: 90,
+        ..Default::default()
+    };
+    let out = transform_image(&src, "png", &opts, &transform).unwrap();
+    let actual = image::open(out).unwrap().into_rgba8();
+    assert_eq!(
+        actual.pixels().map(|p| p[0]).collect::<Vec<_>>(),
+        [6, 3, 5, 2]
+    );
+    assert_eq!(image::open(&src).unwrap().into_rgba8(), pixels);
+}
+
+#[test]
+fn invalid_transforms_leave_no_outputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("foto.png");
+    RgbaImage::new(4, 3).save(&src).unwrap();
+    let opts = Options::default();
+    for rotate in [1, 45, 360] {
+        let transform = Transform {
+            rotate,
+            ..Default::default()
+        };
+        assert!(transform_image(&src, "jpg", &opts, &transform).is_err());
+    }
+    for (x, y, width, height) in [
+        (0, 0, 0, 1),
+        (0, 0, 2, 0),
+        (3, 0, 2, 1),
+        (0, 3, 1, 1),
+        (1, 1, u32::MAX, 1),
+    ] {
+        let transform = Transform {
+            crop: Some(CropRect {
+                x,
+                y,
+                width,
+                height,
+            }),
+            ..Default::default()
+        };
+        let err = transform_image(&src, "jpg", &opts, &transform).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    }
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn wic_decodes_red_samples_or_identifies_missing_extension() {
+    let dir = tempfile::tempdir().unwrap();
+    for (ext, data, codec) in [
+        (
+            "heic",
+            include_bytes!("fixtures/red.heic").as_slice(),
+            "HEIF",
+        ),
+        (
+            "HEIF",
+            include_bytes!("fixtures/red.heic").as_slice(),
+            "HEIF",
+        ),
+        (
+            "avif",
+            include_bytes!("fixtures/red.avif").as_slice(),
+            "AV1",
+        ),
+    ] {
+        let src = dir.path().join(format!("Cámara.{ext}"));
+        fs::write(&src, data).unwrap();
+        let meta = probe(&src);
+        let png = decode_to_png_bytes(&src, 8);
+        let output = convert_batch(std::slice::from_ref(&src), "png", &Options::default())
+            .unwrap()
+            .pop()
+            .unwrap();
+        match png {
+            Ok(bytes) => {
+                let meta = meta.unwrap();
+                assert_eq!((meta.width, meta.height), (32, 16));
+                let image = image::load_from_memory(&bytes).unwrap().into_rgb8();
+                assert_eq!(image.dimensions(), (8, 4));
+                let p = image.get_pixel(3, 2);
+                assert!(p[0] > 170 && p[2] < 80);
+                assert_eq!(image::image_dimensions(output.unwrap()).unwrap(), (32, 16));
+            }
+            Err(e) => {
+                eprintln!("{ext}: {e}");
+                assert!(e.to_string().contains(codec));
+                assert!(output.unwrap_err().to_string().contains(codec));
+                if let Err(e) = meta {
+                    assert!(e.to_string().contains(codec));
+                }
+            }
+        }
+    }
 }

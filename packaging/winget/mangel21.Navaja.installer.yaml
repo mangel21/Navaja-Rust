@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+
+PackageIdentifier: mangel21.Navaja
+PackageVersion: 1.1.0
+Platform:
+- Windows.Desktop
+MinimumOSVersion: 10.0.17763.0
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+- RelativeFilePath: navaja.exe
+  PortableCommandAlias: navaja
+- RelativeFilePath: navaja-desktop.exe
+  PortableCommandAlias: navaja-desktop
+Dependencies:
+  PackageDependencies:
+  - PackageIdentifier: Microsoft.EdgeWebView2Runtime
+  - PackageIdentifier: Microsoft.VCRedist.2015+.x64
+Installers:
+- Architecture: x64
+  InstallerUrl: https://github.com/mangel21/Navaja-Rust/releases/download/v1.1.0/Navaja-Rust-win64-portable.zip
+  # PENDIENTE: sustituir por el SHA256 del ZIP publicado (winget hash <zip>).
+  InstallerSha256: '0000000000000000000000000000000000000000000000000000000000000000'
+ManifestType: installer
+ManifestVersion: 1.6.0

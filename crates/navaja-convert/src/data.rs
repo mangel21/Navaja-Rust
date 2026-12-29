@@ -1,5 +1,7 @@
+use calamine::{Reader, open_workbook_auto};
 use navaja_core::{ext_of, unique_path};
 use navaja_fs::is_cloud_only;
+use rust_xlsxwriter::{Format, Workbook, XlsxError};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -11,7 +13,7 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-pub const DATA_TARGETS: &[&str] = &["csv", "json", "tsv", "md", "html"];
+pub const DATA_TARGETS: &[&str] = &["csv", "json", "tsv", "md", "html", "xlsx"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TableData {
@@ -85,12 +87,10 @@ pub(crate) fn resolve_output_path(
         fs::create_dir_all(parent)?;
     }
 
-    let same_file = input.canonicalize().ok().is_some_and(|ic| {
-        raw_target
-            .canonicalize()
-            .ok()
-            .is_some_and(|oc| ic == oc)
-    });
+    let same_file = input
+        .canonicalize()
+        .ok()
+        .is_some_and(|ic| raw_target.canonicalize().ok().is_some_and(|oc| ic == oc));
 
     if overwrite && !same_file {
         Ok(raw_target)
@@ -104,6 +104,13 @@ pub(crate) fn resolve_output_path(
 }
 
 pub(crate) fn write_string_atomic(path: &Path, content: &str) -> io::Result<u64> {
+    write_atomic(path, |file| file.write_all(content.as_bytes()))
+}
+
+fn write_atomic(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> io::Result<u64> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -114,7 +121,7 @@ pub(crate) fn write_string_atomic(path: &Path, content: &str) -> io::Result<u64>
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let mut tmp = NamedTempFile::new_in(parent)?;
-    tmp.as_file_mut().write_all(content.as_bytes())?;
+    write(tmp.as_file_mut())?;
     tmp.as_file_mut().flush()?;
     tmp.persist(path).map_err(|e| e.error)?;
     Ok(fs::metadata(path)?.len())
@@ -707,10 +714,59 @@ pub fn write_html_table(table: &TableData, title: &str) -> String {
     out
 }
 
+fn read_spreadsheet(path: &Path) -> io::Result<TableData> {
+    let mut book = open_workbook_auto(path).map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("No se pudo abrir el libro: {e}"),
+        )
+    })?;
+    for name in book.sheet_names() {
+        let range = book.worksheet_range(&name).map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("No se pudo leer la hoja «{name}»: {e}"),
+            )
+        })?;
+        let rows: Vec<Vec<String>> = range
+            .rows()
+            .map(|row| row.iter().map(ToString::to_string).collect::<Vec<_>>())
+            .skip_while(|row| row.iter().all(|cell| cell.trim().is_empty()))
+            .collect();
+        if !rows.is_empty() {
+            return Ok(rows_to_table(rows));
+        }
+    }
+    Ok(rows_to_table(Vec::new()))
+}
+
+fn write_xlsx(file: &mut fs::File, table: &TableData) -> Result<(), XlsxError> {
+    if table.headers.len() > 16_384 || table.rows.len() >= 1_048_576 {
+        return Err(XlsxError::RowColumnLimitError);
+    }
+    let mut book = Workbook::new();
+    let sheet = book.add_worksheet();
+    let bold = Format::new().set_bold();
+    for (col, header) in table.headers.iter().enumerate() {
+        sheet.write_string_with_format(0, col as u16, header, &bold)?;
+    }
+    // Los datos tabulares son texto, incluidos los ceros iniciales y los signos «=».
+    for (row, cells) in table.rows.iter().enumerate() {
+        for (col, cell) in cells.iter().enumerate() {
+            sheet.write_string(row as u32 + 1, col as u16, cell)?;
+        }
+    }
+    sheet.set_autofit_max_width(360).autofit();
+    book.save_to_writer(file)
+}
+
 pub fn read_table(path: &Path) -> io::Result<(TableData, Option<char>)> {
     ensure_local(path)?;
-    let raw = fs::read_to_string(path)?;
     let ext = ext_of(path);
+    if matches!(ext.as_str(), "xlsx" | "xls" | "ods") {
+        return Ok((read_spreadsheet(path)?, None));
+    }
+    let raw = fs::read_to_string(path)?;
     match ext.as_str() {
         "json" | "jsonl" => Ok((parse_json_table(&raw)?, None)),
         "tsv" => Ok((parse_delimited(&raw, '\t'), Some('\t'))),
@@ -753,11 +809,12 @@ pub fn convert_data_file(
         "tsv" => "tsv",
         "md" | "markdown" => "md",
         "html" | "htm" => "html",
+        "xlsx" => "xlsx",
         other => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!(
-                    "Formato tabular no soportado «{other}». Usa: csv, json, tsv, md o html."
+                    "Formato tabular no soportado «{other}». Usa: csv, json, tsv, md, html o xlsx."
                 ),
             ));
         }
@@ -770,17 +827,22 @@ pub fn convert_data_file(
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "Tabla".to_owned());
 
-    let serialized = match norm_target {
-        "csv" => write_delimited(&table, ','),
-        "tsv" => write_delimited(&table, '\t'),
-        "json" => write_json_table(&table),
-        "md" => write_markdown_table(&table),
-        "html" => write_html_table(&table, &title),
-        _ => unreachable!(),
-    };
-
     let out_path = resolve_output_path(input, norm_target, output, overwrite)?;
-    let output_bytes = write_string_atomic(&out_path, &serialized)?;
+    let output_bytes = if norm_target == "xlsx" {
+        write_atomic(&out_path, |file| {
+            write_xlsx(file, &table).map_err(io::Error::other)
+        })?
+    } else {
+        let serialized = match norm_target {
+            "csv" => write_delimited(&table, ','),
+            "tsv" => write_delimited(&table, '\t'),
+            "json" => write_json_table(&table),
+            "md" => write_markdown_table(&table),
+            "html" => write_html_table(&table, &title),
+            _ => unreachable!(),
+        };
+        write_string_atomic(&out_path, &serialized)?
+    };
     Ok(ConvertFileResult {
         input: input.to_path_buf(),
         output: out_path,
@@ -794,6 +856,97 @@ pub fn convert_data_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn csv_xlsx_json_csv_preserves_text_and_column_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("datos.csv");
+        let csv = "Nombre,Código,Nota\n\"Pérez, Ana\",00123,\"Dijo \"\"hola\"\"\ny adiós\"\nÓscar,=2+2,\n";
+        fs::write(&src, csv).unwrap();
+        let xlsx = convert_data_file(&src, ".XLSX", None, false).unwrap();
+        assert_eq!(xlsx.target, "xlsx");
+        assert_eq!(xlsx.input_bytes, csv.len() as u64);
+        assert_eq!(xlsx.output_bytes, fs::metadata(&xlsx.output).unwrap().len());
+        let summary = describe_table(&xlsx.output).unwrap();
+        assert_eq!(
+            (summary.rows, summary.columns, summary.delimiter),
+            (2, 3, None)
+        );
+        assert_eq!(summary.headers, ["Nombre", "Código", "Nota"]);
+        assert_eq!(
+            summary.preview[0],
+            ["Pérez, Ana", "00123", "Dijo \"hola\"\ny adiós"]
+        );
+        assert_eq!(summary.preview[1], ["Óscar", "=2+2", ""]);
+        let json = convert_data_file(&xlsx.output, "json", None, false).unwrap();
+        let back = convert_data_file(&json.output, "csv", None, false).unwrap();
+        assert_ne!(back.output, src);
+        assert_eq!(read_table(&src).unwrap(), read_table(&back.output).unwrap());
+        assert_eq!(fs::read_to_string(src).unwrap(), csv);
+    }
+
+    #[test]
+    fn describe_xlsx_skips_empty_sheets_and_limits_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("varias.xlsx");
+        let mut book = Workbook::new();
+        book.add_worksheet();
+        let sheet = book.add_worksheet();
+        sheet.write_string(0, 0, "Número").unwrap();
+        for i in 1..=6 {
+            sheet.write_number(i, 0, i).unwrap();
+        }
+        book.add_worksheet().write_string(0, 0, "Otra").unwrap();
+        book.save(&path).unwrap();
+        let summary = describe_table(&path).unwrap();
+        assert_eq!(summary.headers, ["Número"]);
+        assert_eq!(summary.rows, 6);
+        assert_eq!(summary.preview.len(), 5);
+        assert_eq!(summary.preview[4], ["5"]);
+    }
+
+    #[test]
+    fn failed_xlsx_write_preserves_previous_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("datos.csv");
+        let dest = src.with_extension("xlsx");
+        fs::write(&src, format!("Dato\n{}\n", "a".repeat(32_768))).unwrap();
+        fs::write(&dest, b"anterior").unwrap();
+        assert!(convert_data_file(&src, "xlsx", None, true).is_err());
+        assert_eq!(fs::read(dest).unwrap(), b"anterior");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn ods_first_nonempty_sheet() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tabla.ods");
+        let mut ods = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        ods.start_file("mimetype", opts).unwrap();
+        ods.write_all(b"application/vnd.oasis.opendocument.spreadsheet")
+            .unwrap();
+        ods.start_file("META-INF/manifest.xml", opts).unwrap();
+        ods.write_all(br#"<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0">
+            <manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/>
+            <manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>
+            </manifest:manifest>"#).unwrap();
+        ods.start_file("content.xml", opts).unwrap();
+        ods.write_all(br#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+            xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+            <office:body><office:spreadsheet>
+            <table:table table:name="Vacia"></table:table>
+            <table:table table:name="Datos">
+            <table:table-row><table:table-cell office:value-type="string"><text:p>Total</text:p></table:table-cell></table:table-row>
+            <table:table-row><table:table-cell office:value-type="float" office:value="12.5"/></table:table-row>
+            </table:table></office:spreadsheet></office:body></office:document-content>"#).unwrap();
+        drop(ods.finish().unwrap());
+        let summary = describe_table(&path).unwrap();
+        assert_eq!(summary.headers, ["Total"]);
+        assert_eq!(summary.preview[0], ["12.5"]);
+        let csv = convert_data_file(&path, "csv", None, false).unwrap();
+        assert_eq!(fs::read_to_string(csv.output).unwrap(), "Total\n12.5\n");
+    }
 
     #[test]
     fn roundtrip_csv_json_tsv_md_html_with_quotes_commas_and_accents() {

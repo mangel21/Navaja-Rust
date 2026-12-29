@@ -218,6 +218,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "atoi_simd"
+version = "0.18.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f3cdb3708a128e559a30fb830e8a77a5022ee6902806925c216658652b452a44"
+dependencies = [
+ "debug_unsafe",
+ "rustversion",
+]
+
+[[package]]
 name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -478,6 +488,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "calamine"
+version = "0.41.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a863fe11fe52c6219fa87ebd17ed30b212fd8a2d5275ab20762595417a94bfc6"
+dependencies = [
+ "atoi_simd",
+ "byteorder",
+ "cfb 0.17.0",
+ "codepage",
+ "encoding_rs",
+ "fast-float2",
+ "log",
+ "quick-xml",
+ "serde",
+ "zip",
+]
+
+[[package]]
 name = "camino"
 version = "1.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -553,6 +581,17 @@ name = "cfb"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a347dcabdae9c31b0825fd6a8bed285ec9c2acb89c47827126d52fa4f59cece3"
+dependencies = [
+ "fnv",
+ "uuid",
+ "web-time",
+]
+
+[[package]]
+name = "cfb"
+version = "0.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e248fafff4fe4ec504973c4f6789f29f1b5d5131f2999949abba8e661275d197"
 dependencies = [
  "fnv",
  "uuid",
@@ -636,6 +675,15 @@ name = "clap_lex"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
+
+[[package]]
+name = "codepage"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bdff162541cd8b79de82e2edcc7eff3a8c2a6dc3d75152636028f96d93de3b26"
+dependencies = [
+ "encoding_rs",
+]
 
 [[package]]
 name = "color"
@@ -916,6 +964,12 @@ dependencies = [
  "libdbus-sys",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "debug_unsafe"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7eed2c4702fa172d1ce21078faa7c5203e69f5394d48cc436d25928394a867a2"
 
 [[package]]
 name = "deranged"
@@ -1232,6 +1286,12 @@ dependencies = [
  "smallvec",
  "zune-inflate",
 ]
+
+[[package]]
+name = "fast-float2"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c6e8948ce679d00a02a94739ea185595dca7118ed04feb991127e443bd3d761f"
 
 [[package]]
 name = "fast_image_resize"
@@ -2169,7 +2229,7 @@ version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f4200d433cbd5178df7797c9c2e75b348b728e39631cf14520d1e2fc424201f4"
 dependencies = [
- "cfb",
+ "cfb 0.14.0",
 ]
 
 [[package]]
@@ -2672,7 +2732,7 @@ checksum = "308d96db8debc727c3fd9744aac51751243420e46edf401010908da7f8d5e57c"
 
 [[package]]
 name = "navaja-cli"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "clap",
  "glob",
@@ -2692,10 +2752,12 @@ dependencies = [
 
 [[package]]
 name = "navaja-convert"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
+ "calamine",
  "navaja-core",
  "navaja-fs",
+ "rust_xlsxwriter",
  "serde",
  "serde_json",
  "tempfile",
@@ -2705,7 +2767,7 @@ dependencies = [
 
 [[package]]
 name = "navaja-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "serde",
  "tempfile",
@@ -2713,7 +2775,7 @@ dependencies = [
 
 [[package]]
 name = "navaja-desktop"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "image",
  "navaja-convert",
@@ -2735,7 +2797,7 @@ dependencies = [
 
 [[package]]
 name = "navaja-fs"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "natord",
  "navaja-core",
@@ -2749,7 +2811,7 @@ dependencies = [
 
 [[package]]
 name = "navaja-image"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "fast_image_resize",
  "image",
@@ -2758,18 +2820,20 @@ dependencies = [
  "rayon",
  "serde",
  "tempfile",
+ "windows",
  "zune-core",
  "zune-png",
 ]
 
 [[package]]
 name = "navaja-media"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "getrandom 0.3.4",
  "mime_guess",
  "navaja-core",
  "navaja-fs",
+ "navaja-image",
  "navaja-pdf",
  "serde",
  "serde_json",
@@ -2779,7 +2843,7 @@ dependencies = [
 
 [[package]]
 name = "navaja-pdf"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "hayro",
  "image",
@@ -2792,7 +2856,7 @@ dependencies = [
 
 [[package]]
 name = "navaja-video"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "navaja-core",
  "navaja-media",
@@ -3495,6 +3559,7 @@ version = "0.42.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
 dependencies = [
+ "encoding_rs",
  "memchr",
 ]
 
@@ -3745,6 +3810,15 @@ name = "rgb"
 version = "0.8.53"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47b34b781b31e5d73e9fbc8689c70551fd1ade9a19e3e28cfec8580a79290cc4"
+
+[[package]]
+name = "rust_xlsxwriter"
+version = "0.107.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa9eb129d2e27b0ae98885cabe9e6389acfd98c31181294552828b0c6907a248"
+dependencies = [
+ "zip",
+]
 
 [[package]]
 name = "rustc-hash"
