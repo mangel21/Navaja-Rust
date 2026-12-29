@@ -6,6 +6,44 @@
 
   // Inglés por texto en español. Lo que falte aquí se queda en español.
   const I18N_EN = {
+    "{n} elemento cortado · Ctrl+V en la carpeta de destino": "{n} item cut · Ctrl+V in the destination folder",
+    "{n} elementos cortados · Ctrl+V en la carpeta de destino": "{n} items cut · Ctrl+V in the destination folder",
+    "No hay nada cortado. Usa Ctrl+X sobre los archivos que quieras mover.": "Nothing has been cut. Press Ctrl+X on the files you want to move.",
+    "Una carpeta no se puede mover dentro de sí misma.": "A folder cannot be moved into itself.",
+    "Ya están en esta carpeta.": "They are already in this folder.",
+    "{n} elemento movido · Ctrl+Z para deshacer": "{n} item moved · Ctrl+Z to undo",
+    "{n} elementos movidos · Ctrl+Z para deshacer": "{n} items moved · Ctrl+Z to undo",
+    "{n} con otro nombre porque ya existía": "{n} renamed because it already existed",
+    "{n} con otro nombre porque ya existían": "{n} renamed because they already existed",
+    "Movidos {done} de {total}. El resto sigue cortado. {error}": "Moved {done} of {total}. The rest is still cut. {error}",
+    "Recordar siempre el orden de esta carpeta": "Always remember this folder's order",
+    "Vista propia: esta carpeta recuerda su último orden. Clic para usar la general": "Own view: this folder remembers its last order. Click to use the general one",
+    "«{name}» recordará siempre su última vista": "“{name}” will always remember its last view",
+    "«{name}» vuelve a usar la vista general": "“{name}” is back to the general view",
+    "No se pudo guardar la vista.": "Could not save the view.",
+    "Ruta copiada": "Path copied",
+    "{n} rutas copiadas": "{n} paths copied",
+    "No se pudo copiar la ruta.": "Could not copy the path.",
+    "Cortar (Ctrl+X)": "Cut (Ctrl+X)",
+    "Mover aquí (Ctrl+V)": "Move here (Ctrl+V)",
+    "Copiar ruta (Ctrl+Mayús+C)": "Copy path (Ctrl+Shift+C)",
+    "Cortar / mover aquí": "Cut / move here",
+    "Ctrl+Mayús+C": "Ctrl+Shift+C",
+    "Copiar ruta": "Copy path",
+    "Ctrl+Intro": "Ctrl+Enter",
+    "Carpeta en otra pestaña": "Folder in another tab",
+    "Convertir o aplicar al PDF": "Convert or apply to PDF",
+    "Doble clic": "Double-click",
+    "Abrir el resultado en Convertir": "Open the result in Convert",
+    "Parar": "Stop",
+    "Parando…": "Stopping…",
+    "Termina el archivo en curso y deja el resto pendiente": "Finishes the current file and leaves the rest pending",
+    "Parado. El resto sigue pendiente.": "Stopped. The rest is still pending.",
+    "En espera": "Waiting",
+    "Reintentar {n}": "Retry {n}",
+    "No se convierte en este modo": "Not converted in this mode",
+    "No se pudieron añadir {n} PDF. {error}": "{n} PDFs could not be added. {error}",
+
     "Navegación principal": "Main navigation",
     "Contraer o expandir barra": "Collapse or expand sidebar",
     "Archivos (Ctrl+1)": "Files (Ctrl+1)",
@@ -185,6 +223,11 @@
     "Actualizar (F5)": "Refresh (F5)",
     "Clic para editar la ruta (Ctrl+L)": "Click to edit the path (Ctrl+L)",
     "Alternar filtro local (Ctrl+F) / búsqueda paralela (Ctrl+Shift+F)": "Toggle local filter (Ctrl+F) / parallel search (Ctrl+Shift+F)",
+    "No se pudo abrir el archivo.": "Could not open the file.",
+    "Filtrar": "Filter",
+    "Pega rutas": "Paste paths",
+    "Ruta PDF": "PDF path",
+    "Lote": "Batch",
     "Filtrar carpeta (Ctrl+F)": "Filter folder (Ctrl+F)",
     "Buscar recursivo (*patron*)": "Search subfolders (*pattern*)",
     "Buscar recursivo (*patron*) + Enter": "Search subfolders (*pattern*) + Enter",
@@ -480,6 +523,26 @@
   const OVERSCAN = 10;
 
   let nextTabId = 1;
+  // Vistas del explorador: una general y la propia de cada carpeta con el candado cerrado.
+  const VIEWS_KEY = "navaja_views";
+  const SORT_KEYS = ["nombre", "tipo", "tamano", "fecha"];
+
+  function readViews() {
+    const clean = (v) => (v && SORT_KEYS.includes(v.sort)
+      ? { sort: v.sort, sortDir: v.sortDir === -1 ? -1 : 1, dirsFirst: v.dirsFirst !== false }
+      : null);
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(VIEWS_KEY) || "null"); } catch (_) {}
+    const locked = new Map();
+    for (const [dir, view] of Object.entries(saved?.locked || {})) {
+      const ok = clean(view);
+      if (ok) locked.set(dir, ok);
+    }
+    const general = clean(saved?.general)
+      || { sort: "nombre", sortDir: 1, dirsFirst: localStorage.getItem("navaja_dirs_first") !== "0" };
+    return { general, locked };
+  }
+
   function makeTab(dir = "") {
     return {
       id: nextTabId++,
@@ -487,8 +550,7 @@
       parent: null,
       history: [],
       histIndex: -1,
-      sort: "nombre",
-      sortDir: 1,
+      ...state.views.general, // sort, sortDir, dirsFirst
       entries: [],
       filtered: [],
       displayItems: [],
@@ -504,13 +566,13 @@
   }
 
   const state = {
+    views: readViews(),
     view: "files",
     theme: localStorage.getItem("navaja_theme") || "negro",
     lang: localStorage.getItem("navaja_lang") === "en" ? "en" : "es",
     collapsed: localStorage.getItem("navaja_rail_collapsed") === "1",
     quickLookOpen: true,
     quickLookReqId: 0,
-    dirsFirst: localStorage.getItem("navaja_dirs_first") !== "0",
     colorIcons: localStorage.getItem("navaja_color_icons") === "1",
     shellIconBaseUrl: null,
     alwaysOnTop: false,
@@ -649,10 +711,17 @@
     earlyDropQueue: [],
 
     // Archivos (tabs + virtualized list)
-    tabs: [makeTab("")],
+    tabs: [], // la primera se crea justo después
     activeTabId: 1,
     searchDebounce: null,
     dirLoading: false,
+    cutPaths: new Set(), // Ctrl+X: se mueven con Ctrl+V
+    moving: false,
+
+    quickLookKey: "",
+    lastClickPath: null,
+    typeAhead: "",
+    typeAheadAt: 0,
 
     // Convertir
     mode: "image",
@@ -670,6 +739,8 @@
     batchTimerId: 0,
     batchResult: null,
     busy: false,
+    stopBatch: false,
+    savedPrefs: "",
 
     // PDF
     pdfList: [],      // { path, name, pages, bytes, title, author, producer, encrypted }
@@ -683,6 +754,8 @@
     // Modal
     modalResolve: null,
   };
+
+  state.tabs.push(makeTab(""));
 
   const $ = (id) => document.getElementById(id);
   const activeTab = () => state.tabs.find((t) => t.id === state.activeTabId) || state.tabs[0];
@@ -751,6 +824,7 @@
     updateTopbar();
     renderTabs();
     renderFilterHint();
+    renderViewLock();
     if (activeTab().path) {
       renderFileCount();
       renderVirtualRows();
@@ -783,7 +857,7 @@
     el.className = "toast" + (kind ? ` ${kind}` : "");
     el.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { el.hidden = true; }, 3200);
+    toastTimer = setTimeout(() => { el.hidden = true; }, kind === "err" ? 7000 : 3200);
   }
 
   function formatMs(ms) {
@@ -903,20 +977,86 @@
   function applyExplorerPrefs() {
     const shell = $("fx-shell");
     if (shell) shell.dataset.colorIcons = state.colorIcons ? "true" : "false";
-    const dfBtn = $("fx-dirs-first-btn");
-    if (dfBtn) dfBtn.setAttribute("aria-pressed", state.dirsFirst ? "true" : "false");
     const ciBtn = $("fx-color-icons-btn");
     if (ciBtn) ciBtn.setAttribute("aria-pressed", state.colorIcons ? "true" : "false");
   }
 
-  function toggleDirsFirst() {
-    state.dirsFirst = !state.dirsFirst;
-    localStorage.setItem("navaja_dirs_first", state.dirsFirst ? "1" : "0");
-    applyExplorerPrefs();
-    const tab = activeTab();
-    if (tab && tab.path && !tab.searchMode) {
-      loadTabDirectory(tab, tab.path, { pushHistory: false });
+  const pathKey = (path) => String(path || "").replace(/[\\/]+$/, "").toLowerCase();
+  const viewOf = (tab) => ({ sort: tab.sort, sortDir: tab.sortDir, dirsFirst: tab.dirsFirst });
+  const sameView = (a, b) => a.sort === b.sort && a.sortDir === b.sortDir && a.dirsFirst === b.dirsFirst;
+  const viewFor = (path) => state.views.locked.get(pathKey(path)) || state.views.general;
+
+  function saveViews() {
+    try {
+      localStorage.setItem(VIEWS_KEY, JSON.stringify({
+        general: state.views.general,
+        locked: Object.fromEntries(state.views.locked),
+      }));
+    } catch (_) {
+      showToast(t("No se pudo guardar la vista."), "err");
     }
+  }
+
+  // La vista fijada sigue a su carpeta, y a las que lleva dentro, cuando cambia de ruta.
+  // Todos los pares [antes, después] se aplican a la vez: en un lote puede haber nombres cruzados.
+  function relocateViews(pairs) {
+    if (!pairs.length || !state.views.locked.size) return;
+    const from = pairs.map(([a, b]) => [pathKey(a), pathKey(b)]).sort((a, b) => b[0].length - a[0].length);
+    const stay = new Map();
+    const moved = new Map();
+    for (const [dir, view] of state.views.locked) {
+      const hit = from.find(([a]) => dir === a || dir.startsWith(`${a}\\`));
+      if (hit) moved.set(hit[1] + dir.slice(hit[0].length), view);
+      else stay.set(dir, view);
+    }
+    if (!moved.size) return;
+    state.views.locked = new Map([...stay, ...moved]);
+    saveViews();
+  }
+
+  // Con el candado cerrado el cambio es de la carpeta; abierto, pasa a ser la vista general.
+  function changeView(patch) {
+    const tab = activeTab();
+    if (!tab.path || tab.searchMode) return;
+    const view = { ...viewOf(tab), ...patch };
+    const key = pathKey(tab.path);
+    if (state.views.locked.has(key)) state.views.locked.set(key, view);
+    else state.views.general = view;
+    saveViews();
+    loadTabDirectory(tab, tab.path, { pushHistory: false });
+  }
+
+  function toggleViewLock() {
+    const tab = activeTab();
+    if (!tab.path) return;
+    const key = pathKey(tab.path);
+    const name = tabDisplayTitle(tab.path);
+    if (state.views.locked.delete(key)) {
+      showToast(t("«{name}» vuelve a usar la vista general", { name }));
+    } else {
+      state.views.locked.set(key, viewOf(tab));
+      showToast(t("«{name}» recordará siempre su última vista", { name }), "ok");
+    }
+    saveViews();
+    renderViewLock();
+    if (!tab.searchMode && !sameView(tab, viewFor(tab.path))) loadTabDirectory(tab, tab.path, { pushHistory: false });
+  }
+
+  function renderViewLock() {
+    const tab = activeTab();
+    const locked = state.views.locked.has(pathKey(tab.path));
+    const btn = $("fx-lock-btn");
+    btn.hidden = !tab.path;
+    btn.setAttribute("aria-pressed", locked ? "true" : "false");
+    btn.title = t(locked
+      ? "Vista propia: esta carpeta recuerda su último orden. Clic para usar la general"
+      : "Recordar siempre el orden de esta carpeta");
+    btn.setAttribute("aria-label", btn.title);
+    $("fx-dirs-first-btn").setAttribute("aria-pressed", tab.dirsFirst ? "true" : "false");
+  }
+
+  function toggleDirsFirst() {
+    changeView({ dirsFirst: !activeTab().dirsFirst });
   }
 
   function toggleColorIcons() {
@@ -1072,6 +1212,7 @@
         loadTabDirectory(tab, state.boot?.default_dir || "");
       } else {
         renderVirtualRows();
+        refreshSilently();
       }
       if (!state.placesLoaded) loadPlacesAndDrivesDeferred();
     } else if (view === "system") {
@@ -1101,6 +1242,7 @@
     $("modal-backdrop").hidden = true;
     const fn = state.modalResolve;
     state.modalResolve = null;
+    if (state.view === "files") $("fx-viewport").focus({ preventScroll: true });
     if (fn) fn(value);
   }
 
@@ -1145,6 +1287,7 @@
       if (!isLast) crumbs.push(`<span class="fx-crumb-sep">/</span>`);
     });
     box.innerHTML = crumbs.join("");
+    box.scrollLeft = box.scrollWidth; // la carpeta actual, siempre a la vista
   }
 
   function enterPathEdit() {
@@ -1194,7 +1337,7 @@
     let currentHeader = null;
     for (let i = 0; i < items.length; i++) {
       const e = items[i];
-      const bucket = state.dirsFirst && e.is_dir ? "Carpetas" : dateBucketLabel(e.modified);
+      const bucket = tab.dirsFirst && e.is_dir ? "Carpetas" : dateBucketLabel(e.modified);
       if (!currentHeader || currentHeader.label !== bucket) {
         currentHeader = { isGroup: true, label: bucket, count: 0 };
         out.push(currentHeader);
@@ -1205,19 +1348,39 @@
     tab.displayItems = out;
   }
 
+  function sameListing(a, b) {
+    return a.length === b.length && a.every((e, i) =>
+      e.full_path === b[i].full_path && e.size === b[i].size && e.modified === b[i].modified && e.is_dir === b[i].is_dir);
+  }
+
+  // Foco y ancla son índices de la lista visible: al filtrar, ordenar o recargar siguen a su archivo.
   function applyLocalFilter(tab) {
-    const q = tab.filterQuery.trim().toLowerCase();
+    const pathAt = (i) => tab.filtered[i]?.full_path;
+    const focusPath = pathAt(tab.focus);
+    const anchorPath = pathAt(tab.anchor);
+    rebuildVisible(tab);
+    const indexOf = (path) => (path ? tab.filtered.findIndex((e) => e.full_path === path) : -1);
+    tab.focus = indexOf(focusPath);
+    tab.anchor = indexOf(anchorPath);
+  }
+
+  function rebuildVisible(tab) {
+    const q = foldSearchText(tab.filterQuery.trim());
     if (!q || tab.searchMode) {
       tab.filtered = tab.entries;
     } else {
       const tokens = q.split(/\s+/).filter(Boolean);
       tab.filtered = tab.entries.filter((e) => {
-        const lower = e.name.toLowerCase();
-        return tokens.every((tk) => lower.includes(tk));
+        const name = (e.folded ??= foldSearchText(e.name));
+        return tokens.every((tk) => name.includes(tk));
       });
     }
+    if (tab.sort === "tipo" && !tab.searchMode) {
+      tab.filtered = tab.filtered.slice().sort((a, b) =>
+        (tab.dirsFirst ? Number(b.is_dir) - Number(a.is_dir) : 0) || (a.ext || "").localeCompare(b.ext || ""));
+    }
     if (tab.sortDir === -1 && !tab.searchMode) {
-      if (state.dirsFirst) {
+      if (tab.dirsFirst) {
         const dirs = tab.filtered.filter((e) => e.is_dir).reverse();
         const files = tab.filtered.filter((e) => !e.is_dir).reverse();
         tab.filtered = dirs.concat(files);
@@ -1231,13 +1394,32 @@
   async function loadTabDirectory(tab, path, opts = {}) {
     if (!invoke) return;
     const pushHistory = opts.pushHistory !== false;
+    // Solo cuenta la última carpeta pedida; también anula una búsqueda a medias
+    const seq = (tab.loadSeq = (tab.loadSeq || 0) + 1);
+    if (!opts.silent) tab.searchSeq = (tab.searchSeq || 0) + 1;
     state.dirLoading = true;
     try {
-      const res = await invoke("list_directory", { path, sort: tab.sort, dirsFirst: state.dirsFirst });
+      let res;
+      let view;
+      let asked = path || state.boot?.default_dir || "";
+      // La ruta pedida puede ser otra forma de escribir una carpeta con vista propia
+      do {
+        view = viewFor(asked);
+        res = await invoke("list_directory", { path: asked, sort: view.sort, dirsFirst: view.dirsFirst });
+        if (tab.loadSeq !== seq || (opts.silent && tab.searchMode)) return;
+        asked = res.path;
+      } while (!sameView(view, viewFor(asked)));
+      const sameDir = tab.path === res.path && !tab.showsResults;
+      if (opts.silent && sameDir && sameView(tab, view) && sameListing(tab.rawEntries || [], res.entries)) return;
+      const keep = sameDir
+        ? { selected: tab.selected, focus: tab.focus, focusPath: tab.filtered[tab.focus]?.full_path, scrollTop: tab.scrollTop }
+        : null;
       const keepSearch = tab.searchMode || document.activeElement === $("fx-filter-input");
       const pendingQuery = tab.searchMode ? ($("fx-filter-input").value || tab.searchQuery) : tab.filterQuery;
 
-      if (pushHistory && tab.path && tab.path !== res.path) {
+      if (opts.histIndex != null) {
+        tab.histIndex = opts.histIndex;
+      } else if (pushHistory && tab.path && tab.path !== res.path) {
         tab.history = tab.history.slice(0, tab.histIndex + 1);
         tab.history.push(res.path);
         tab.histIndex = tab.history.length - 1;
@@ -1245,37 +1427,50 @@
         tab.history = [res.path];
         tab.histIndex = 0;
       }
+      Object.assign(tab, view);
       tab.path = res.path;
       tab.parent = res.parent;
       tab.entries = res.entries;
+      tab.rawEntries = res.entries;
+      tab.showsResults = false;
       tab.elapsedMs = res.elapsed_ms;
-      tab.selected.clear();
-      tab.anchor = -1;
-      tab.focus = -1;
-      tab.scrollTop = 0;
+      if (!keep) {
+        tab.selected = new Set();
+        tab.anchor = -1;
+        tab.focus = -1;
+        tab.scrollTop = 0;
+      }
       if (!keepSearch) {
         tab.searchMode = false;
         tab.searchQuery = "";
-        tab.filterQuery = "";
+        if (!keep) tab.filterQuery = "";
       } else if (tab.searchMode) {
         tab.searchQuery = pendingQuery;
       } else {
         tab.filterQuery = pendingQuery;
       }
       applyLocalFilter(tab);
-      recordRecentDir(res.path);
-      if (opts.selectPath) {
-        const want = String(opts.selectPath).toLowerCase();
-        const foundIdx = tab.filtered.findIndex((e) => e.full_path.toLowerCase() === want);
-        if (foundIdx >= 0) {
-          tab.selected.add(tab.filtered[foundIdx].full_path);
-          tab.focus = foundIdx;
-          tab.anchor = foundIdx;
+      if (!sameDir) recordRecentDir(res.path);
+      if (keep) {
+        const present = new Set(res.entries.map((e) => e.full_path));
+        tab.selected = new Set([...keep.selected].filter((p) => present.has(p)));
+        // El archivo enfocado ya no está: el foco pasa al que ocupa su sitio
+        if (keep.focusPath && tab.focus < 0) tab.focus = Math.min(keep.focus, tab.filtered.length - 1);
+        tab.scrollTop = keep.scrollTop;
+      }
+      const wanted = [].concat(opts.selectPath || []).map((p) => String(p).toLowerCase());
+      if (wanted.length) {
+        const want = new Set(wanted);
+        const found = [];
+        tab.filtered.forEach((e, i) => { if (want.has(e.full_path.toLowerCase())) found.push(i); });
+        if (found.length) {
+          tab.selected = new Set(found.map((i) => tab.filtered[i].full_path));
+          tab.focus = tab.anchor = found[0];
         }
       }
       if (tab.id === state.activeTabId) {
         syncActiveTabUI({ preserveFilterInput: keepSearch });
-        if (opts.selectPath && tab.focus >= 0) ensureIndexVisible(tab.focus);
+        if (wanted.length && tab.focus >= 0) ensureIndexVisible(tab.focus);
         if (tab.searchMode && pendingQuery.trim()) {
           runDeepSearch(tab, pendingQuery);
         }
@@ -1283,10 +1478,23 @@
         renderTabs();
       }
     } catch (err) {
-      showToast(String(err), "err");
+      if (tab.loadSeq === seq && !opts.silent) showToast(String(err), "err");
     } finally {
-      state.dirLoading = false;
+      if (tab.loadSeq === seq) state.dirLoading = false;
     }
+  }
+
+  // Recarga sin molestar: conserva selección, foco y desplazamiento, y no repinta si nada ha cambiado.
+  function refreshSilently() {
+    const tab = activeTab();
+    if (state.view !== "files" || !tab.path || tab.searchMode || state.dirLoading || state.rubberBand) return;
+    loadTabDirectory(tab, tab.path, { pushHistory: false, silent: true });
+  }
+
+  function goHistory(delta) {
+    const tab = activeTab();
+    const next = tab.histIndex + delta;
+    if (next >= 0 && next < tab.history.length) loadTabDirectory(tab, tab.history[next], { histIndex: next });
   }
 
   async function runDeepSearch(tab, pattern) {
@@ -1307,7 +1515,8 @@
       });
       if (tab.searchSeq !== seq) return;
       tab.searchMode = true;
-      tab.searchQuery = $("fx-filter-input").value.trim() || q;
+      tab.showsResults = true;
+      if (tab.id === state.activeTabId) tab.searchQuery = $("fx-filter-input").value.trim() || q;
       tab.elapsedMs = res.elapsed_ms;
       tab.entries = res.results.map((r) => ({
         name: r.name,
@@ -1322,7 +1531,7 @@
       }));
       tab.filtered = tab.entries;
       buildDisplayItems(tab);
-      tab.selected.clear();
+      tab.selected = new Set();
       tab.anchor = -1;
       tab.focus = -1;
       tab.scrollTop = 0;
@@ -1330,7 +1539,7 @@
         syncActiveTabUI({ preserveFilterInput: true });
       }
     } catch (err) {
-      showToast(String(err), "err");
+      if (tab.searchSeq === seq) showToast(String(err), "err");
     }
   }
 
@@ -1340,13 +1549,18 @@
   }
 
   function renderFilterHint() {
-    $("fx-filter-input").placeholder = t(activeTab().searchMode ? "Buscar recursivo (*patron*)" : "Filtrar carpeta (Ctrl+F)");
+    const field = $("fx-filter-input");
+    const deep = activeTab().searchMode;
+    field.placeholder = t(deep ? "Buscar" : "Filtrar");
+    field.title = t(deep ? "Buscar recursivo (*patron*) + Enter" : "Filtrar carpeta (Ctrl+F)");
+    field.setAttribute("aria-label", field.title);
   }
 
   function syncActiveTabUI(opts = {}) {
     const tab = activeTab();
     renderTabs();
     renderBreadcrumbs(tab.path);
+    renderViewLock();
     exitPathEdit();
     syncSidebarHighlights(tab.path);
 
@@ -1373,13 +1587,17 @@
       const active = b.dataset.sort === tab.sort;
       b.classList.toggle("active", active);
       const ind = b.querySelector(".sort-ind");
-      if (ind) ind.textContent = active ? (tab.sortDir === 1 ? "↑" : "↓") : "";
+      if (ind) ind.textContent = active ? ((tab.sortDir === 1) === ["nombre", "tipo"].includes(tab.sort) ? "↑" : "↓") : "";
     });
 
     const vp = $("fx-viewport");
     vp.scrollTop = tab.scrollTop;
     renderVirtualRows();
     updateSelectionUI();
+    // La vista pudo cambiar desde otra pestaña u otra ventana
+    if (tab.path && !tab.searchMode && !sameView(tab, viewFor(tab.path))) {
+      loadTabDirectory(tab, tab.path, { pushHistory: false });
+    }
   }
 
   function renderVirtualRows() {
@@ -1427,7 +1645,7 @@
       const e = item.entry;
       const sel = tab.selected.has(e.full_path) ? " selected" : "";
       const foc = tab.focus === i ? " focused" : "";
-      const dirCls = e.is_dir ? " is-dir" : "";
+      const dirCls = (e.is_dir ? " is-dir" : "") + (state.cutPaths.has(e.full_path) ? " cut" : "");
       const typeLabel = e.is_dir ? t("CARPETA") : (e.ext || t("ARCHIVO")).toUpperCase();
       const folderCell = tab.searchMode
         ? `<div class="fx-cell folder-cell mono" title="${escapeHtml(e.folder || "")}">${escapeHtml(e.folder || "")}</div>`
@@ -1449,7 +1667,7 @@
     rowsEl.innerHTML = html;
   }
 
-  const DATA_EXTS = ["csv", "tsv", "json", "xlsx", "xls", "ods"];
+  const DATA_EXTS = ["csv", "tsv", "json", "jsonl", "xlsx", "xls", "ods"];
   const DOC_EXTS = ["md", "markdown", "html", "htm", "txt"];
 
   // Lote de Convertir al que pertenece un archivo, o null si no se puede convertir.
@@ -1470,6 +1688,57 @@
     return tab.filtered.filter((e) => tab.selected.has(e.full_path));
   }
 
+  // El archivo sobre el que actúan «Abrir», «Mostrar» o la huella: el del foco si está seleccionado.
+  function currentEntry(tab) {
+    const focused = tab.filtered[tab.focus];
+    if (focused && (tab.selected.size === 0 || tab.selected.has(focused.full_path))) return focused;
+    return getSelectedEntries(tab)[0] || focused || null;
+  }
+
+  function moveFocusTo(index, extend) {
+    const tab = activeTab();
+    if (!tab.filtered.length) return;
+    const next = clamp(index, 0, tab.filtered.length - 1);
+    if (extend) {
+      if (tab.anchor < 0) tab.anchor = tab.focus >= 0 ? tab.focus : next;
+      const [a, b] = next >= tab.anchor ? [tab.anchor, next] : [next, tab.anchor];
+      tab.selected = new Set(tab.filtered.slice(a, b + 1).map((e) => e.full_path));
+    } else {
+      tab.selected = new Set([tab.filtered[next].full_path]);
+      tab.anchor = next;
+    }
+    tab.focus = next;
+    ensureIndexVisible(next);
+    renderVirtualRows();
+    updateSelectionUI();
+  }
+
+  function clearSelection() {
+    const tab = activeTab();
+    tab.selected = new Set();
+    tab.focus = tab.anchor = -1;
+    renderVirtualRows();
+    updateSelectionUI();
+  }
+
+  // Escribir en la lista salta al nombre; repetir una letra recorre los que empiezan por ella.
+  function typeAhead(char) {
+    const tab = activeTab();
+    const now = performance.now();
+    const previous = now - state.typeAheadAt < 900 ? state.typeAhead : "";
+    state.typeAheadAt = now;
+    state.typeAhead = previous + foldSearchText(char);
+    const repeated = [...state.typeAhead].every((c) => c === state.typeAhead[0]);
+    const needle = repeated ? state.typeAhead[0] : state.typeAhead;
+    const from = Math.max(0, tab.focus + (repeated || !previous ? 1 : 0));
+    const total = tab.filtered.length;
+    for (let i = 0; i < total; i++) {
+      const idx = (from + i) % total;
+      const entry = tab.filtered[idx];
+      if ((entry.folded ??= foldSearchText(entry.name)).startsWith(needle)) return moveFocusTo(idx, false);
+    }
+  }
+
   function ensureIndexVisible(idx) {
     const tab = activeTab();
     const vp = $("fx-viewport");
@@ -1487,7 +1756,7 @@
     const tab = activeTab();
     const sel = getSelectedEntries(tab);
     const n = sel.length;
-    const focused = tab.focus >= 0 && tab.focus < tab.filtered.length ? tab.filtered[tab.focus] : sel[0] || null;
+    const focused = currentEntry(tab);
 
     $("fx-rename-btn").disabled = n === 0;
     $("fx-rename-btn").title = n > 1 ? t("Renombrar en lote ({n} elementos, F2)", { n }) : t("Renombrar (F2)");
@@ -1527,6 +1796,9 @@
   }
 
   async function renderQuickLook(entry) {
+    const key = entry ? [entry.full_path, entry.modified, entry.size, state.lang, state.quickLookOpen].join("|") : "";
+    if (key && key === state.quickLookKey) return;
+    state.quickLookKey = key;
     $("detail-hash-box").hidden = true;
     const reqId = ++state.quickLookReqId;
 
@@ -1632,9 +1904,10 @@
     const nextName = await askInputModal(t("Renombrar elemento"), entry.name);
     if (!nextName || nextName.trim() === entry.name) return;
     try {
-      await invoke("rename_file", { path: entry.full_path, newName: nextName.trim() });
+      const renamed = await invoke("rename_file", { path: entry.full_path, newName: nextName.trim() });
+      relocateViews([[entry.full_path, renamed]]);
       showToast(t("Renombrado a «{name}» · Ctrl+Z para deshacer", { name: nextName.trim() }), "ok");
-      await loadTabDirectory(tab, tab.path, { pushHistory: false });
+      await loadTabDirectory(tab, tab.path, { pushHistory: false, selectPath: renamed });
     } catch (err) {
       showToast(String(err), "err");
     }
@@ -1703,10 +1976,11 @@
         paths: state.batchRenamePaths,
         template: tpl,
       });
+      relocateViews(res.renamed);
       closeBatchRenameModal();
       showToast(tn(res.count, "{n} elemento renombrado · Ctrl+Z para deshacer", "{n} elementos renombrados · Ctrl+Z para deshacer"), "ok");
       const tab = activeTab();
-      await loadTabDirectory(tab, tab.path, { pushHistory: false });
+      await loadTabDirectory(tab, tab.path, { pushHistory: false, selectPath: res.renamed.map((pair) => pair[1]) });
       return res;
     } catch (err) {
       $("br-errors").textContent = String(err);
@@ -1724,7 +1998,7 @@
       const res = await invoke("duplicate_files", { paths: sel.map((e) => e.full_path) });
       const skip = res.skipped_cloud ? t(" ({n} solo-nube omitidos)", { n: res.skipped_cloud }) : "";
       showToast(tn(res.created.length, "{n} copia creada{skip}", "{n} copias creadas{skip}", { skip }), "ok");
-      await loadTabDirectory(tab, tab.path, { pushHistory: false, selectPath: res.created[0] || null });
+      await loadTabDirectory(tab, tab.path, { pushHistory: false, selectPath: res.created });
       return res;
     } catch (err) {
       showToast(String(err), "err");
@@ -1736,6 +2010,7 @@
     if (!invoke) return null;
     try {
       const res = await invoke("undo_last_action");
+      relocateViews(res.restored);
       const kind = res.undone.length === 0 && res.skipped.length > 0 ? "err" : "ok";
       showToast(res.summary, kind);
       const tab = activeTab();
@@ -1765,6 +2040,14 @@
     syncActiveTabUI();
   }
 
+  function openInNewTab(path) {
+    activeTab().scrollTop = $("fx-viewport").scrollTop;
+    const nt = makeTab(path);
+    state.tabs.push(nt);
+    state.activeTabId = nt.id;
+    return loadTabDirectory(nt, path);
+  }
+
   function reopenClosedTab() {
     const path = state.closedTabs.pop();
     if (!path) {
@@ -1788,6 +2071,8 @@
     const dir = sepIdx > 0 ? clean.slice(0, sepIdx) : (state.boot?.default_dir || "");
     const targetDir = /^[A-Za-z]:$/.test(dir) ? `${dir}\\` : dir;
     const tab = activeTab();
+    tab.searchMode = false;
+    tab.filterQuery = "";
     await loadTabDirectory(tab, targetDir, { selectPath: clean });
   }
 
@@ -1954,9 +2239,9 @@
     const name = await askInputModal(t("Nueva carpeta"), t("Nueva carpeta"));
     if (!name || !name.trim()) return;
     try {
-      await invoke("create_directory", { parent: tab.path, name: name.trim() });
+      const created = await invoke("create_directory", { parent: tab.path, name: name.trim() });
       showToast(t("Carpeta «{name}» creada", { name: name.trim() }), "ok");
-      await loadTabDirectory(tab, tab.path, { pushHistory: false });
+      await loadTabDirectory(tab, tab.path, { pushHistory: false, selectPath: created });
     } catch (err) {
       showToast(String(err), "err");
     }
@@ -1969,10 +2254,78 @@
     try {
       const count = await invoke("trash_files", { paths: sel.map((e) => e.full_path) });
       showToast(tn(count, "{n} elemento enviado a la Papelera", "{n} elementos enviados a la Papelera"), "ok");
-      await loadTabDirectory(tab, tab.path, { pushHistory: false });
     } catch (err) {
       showToast(String(err), "err");
     }
+    // También tras un fallo: Windows puede haber movido ya una parte
+    await loadTabDirectory(tab, tab.path, { pushHistory: false, silent: !tab.searchMode });
+  }
+
+  function setCutPaths(paths) {
+    state.cutPaths = new Set(paths);
+    renderVirtualRows();
+  }
+
+  function actionCutSelected() {
+    const paths = getSelectedEntries(activeTab()).map((e) => e.full_path);
+    if (!paths.length) return;
+    setCutPaths(paths);
+    showToast(tn(paths.length, "{n} elemento cortado · Ctrl+V en la carpeta de destino", "{n} elementos cortados · Ctrl+V en la carpeta de destino"));
+  }
+
+  const parentOf = (path) => path.slice(0, Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/")));
+
+  async function actionPasteCut() {
+    const tab = activeTab();
+    if (state.moving || !tab.path) return;
+    if (!state.cutPaths.size) {
+      showToast(t("No hay nada cortado. Usa Ctrl+X sobre los archivos que quieras mover."));
+      return;
+    }
+    const dest = tab.path;
+    const destKey = pathKey(dest);
+    const cut = [...state.cutPaths];
+    if (cut.some((p) => destKey === pathKey(p) || destKey.startsWith(`${pathKey(p)}\\`))) {
+      showToast(t("Una carpeta no se puede mover dentro de sí misma."), "err");
+      return;
+    }
+    const paths = cut.filter((p) => pathKey(parentOf(p)) !== destKey);
+    if (!paths.length) {
+      setCutPaths([]);
+      showToast(t("Ya están en esta carpeta."));
+      return;
+    }
+    state.moving = true;
+    const clipboard = state.cutPaths;
+    let moved = [];
+    try {
+      const { steps, error } = await invoke("move_files", { paths, destDir: dest });
+      moved = steps.map((s) => s.to);
+      relocateViews(steps.map((s) => [s.from, s.to]));
+      if (state.cutPaths === clipboard) setCutPaths(paths.slice(steps.length));
+      if (error) {
+        showToast(steps.length
+          ? t("Movidos {done} de {total}. El resto sigue cortado. {error}", { done: steps.length, total: paths.length, error })
+          : error, "err");
+      } else {
+        const renamed = steps.filter((s) => s.collision_renamed).length;
+        const note = renamed ? ` · ${tn(renamed, "{n} con otro nombre porque ya existía", "{n} con otro nombre porque ya existían")}` : "";
+        showToast(tn(steps.length, "{n} elemento movido · Ctrl+Z para deshacer", "{n} elementos movidos · Ctrl+Z para deshacer") + note, "ok");
+      }
+    } catch (err) {
+      showToast(String(err), "err");
+    } finally {
+      state.moving = false;
+    }
+    // El usuario puede haber cambiado de carpeta mientras se movían
+    if (tab.path === dest) await loadTabDirectory(tab, dest, { pushHistory: false, selectPath: moved });
+  }
+
+  async function actionCopyPaths() {
+    const paths = getSelectedEntries(activeTab()).map((e) => e.full_path);
+    if (!paths.length) return;
+    if (await copyPlainText(paths.join("\r\n"))) showToast(tn(paths.length, "Ruta copiada", "{n} rutas copiadas"), "ok");
+    else showToast(t("No se pudo copiar la ruta."), "err");
   }
 
   async function actionCopySelected() {
@@ -1981,6 +2334,7 @@
     if (!sel.length) return;
     try {
       await invoke("copy_to_clipboard", { paths: sel.map((e) => e.full_path) });
+      if (state.cutPaths.size) setCutPaths([]);
       showToast(tn(sel.length, "{n} archivo copiado", "{n} archivos copiados"), "ok");
     } catch (err) {
       showToast(String(err), "err");
@@ -1998,7 +2352,7 @@
       });
       const skip = res.skipped_cloud ? t(" ({n} solo-nube omitidos)", { n: res.skipped_cloud }) : "";
       showToast(tn(res.files, "ZIP creado ({n} archivo, {size}){skip}", "ZIP creado ({n} archivos, {size}){skip}", { size: formatBytes(res.output_bytes), skip }), "ok");
-      await loadTabDirectory(tab, tab.path, { pushHistory: false });
+      await loadTabDirectory(tab, tab.path, { pushHistory: false, selectPath: res.output });
     } catch (err) {
       showToast(String(err), "err");
     }
@@ -2014,7 +2368,7 @@
         outputDir: null,
       });
       showToast(tn(res.files, "Extraído {n} archivo en «{dir}»", "Extraídos {n} archivos en «{dir}»", { dir: tabDisplayTitle(res.output_dir) }), "ok");
-      await loadTabDirectory(tab, tab.path, { pushHistory: false });
+      await loadTabDirectory(tab, tab.path, { pushHistory: false, selectPath: res.output_dir });
     } catch (err) {
       showToast(String(err), "err");
     }
@@ -3939,7 +4293,7 @@
     image: "PNG · JPG · HEIC · AVIF · WEBP · BMP · GIF · TIFF · ICO · TGA · QOI",
     video: "MP4 · MOV · MKV · AVI · WEBM · M4V · TS",
     audio: "MP3 · M4A · WAV · FLAC · OGG · OPUS · AAC · WMA · MP4 · MOV · MKV",
-    data: "CSV · TSV · JSON · XLSX · XLS · ODS",
+    data: "CSV · TSV · JSON · JSONL · XLSX · XLS · ODS",
     doc: "MD · HTML · TXT",
   };
 
@@ -3977,6 +4331,12 @@
       mode === "doc" ? "Convertir documentos" :
       state.zipOp === "extract" ? "Extraer ZIP" : "Crear ZIP"
     );
+    const n = pendingItems().length;
+    if (n && n < state.queue.length) $("run-action-btn").textContent += ` (${n})`;
+    $("run-action-btn").disabled = !n || state.busy;
+    const failed = failedItems().length;
+    $("conv-retry-btn").hidden = !failed || state.busy || !state.batchResult;
+    $("conv-retry-btn").textContent = t("Reintentar {n}", { n: failed });
   }
 
   function updateAudioBitrate() {
@@ -3999,6 +4359,130 @@
       return `${formatClock(Number(item.ffprobe.format.duration))} · ${item.human_size}`;
     }
     return item.error || item.human_size;
+  }
+
+  // «Copiar como ruta de acceso» de Windows da varias rutas entre comillas
+  function splitPaths(raw) {
+    const quoted = [...raw.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+    return quoted.length ? quoted : [raw];
+  }
+
+  // ¿Sabe el modo actual qué hacer con este archivo?
+  function itemFits(item) {
+    const ext = item.ext.toLowerCase();
+    if (state.mode === "zip") return state.zipOp === "create" || ext === "zip";
+    const family = convertFamily(item.kind, ext);
+    if (family === state.mode) return true;
+    if (state.mode === "audio") return family === "video";
+    if (state.mode === "video") return ext === "gif";
+    return state.mode === "data" && ["md", "markdown", "html", "htm"].includes(ext);
+  }
+
+  // Ajustes del modo tal como los recibe el backend
+  function batchSettings() {
+    const mode = state.mode;
+    const outputDir = mode === "zip" ? null : $({ image: "img-outdir", video: "vid-outdir" }[mode] || `${mode}-outdir`).value.trim() || null;
+    if (mode === "image") {
+      return {
+        format: state.imageFormat,
+        quality: Number($("img-quality").value) || 85,
+        maxSide: Number($("img-max-side").value) || 0,
+        background: $("img-bg").value.trim() || "#ffffff",
+        outputDir,
+        overwrite: $("img-overwrite").checked,
+      };
+    }
+    if (mode === "video") {
+      return {
+        presetOrMb: $("vid-custom-mb").value.trim() || state.videoPreset,
+        format: state.videoFormat,
+        gpu: $("vid-gpu").checked,
+        keepFps: $("vid-keep-fps").checked,
+        outputDir,
+      };
+    }
+    if (mode === "audio") {
+      return { target: state.audioFormat, bitrateKbps: state.audioBitrate, outputDir, overwrite: $("audio-overwrite").checked };
+    }
+    if (mode === "zip") return { op: state.zipOp, output: $("zip-output-path").value.trim() || null };
+    return { format: mode === "doc" ? state.docFormat : state.dataFormat, kind: mode, outputDir, overwrite: $(`${mode}-overwrite`).checked };
+  }
+
+  const settingsKey = () => state.mode + JSON.stringify(batchSettings());
+
+  // Lo que hará el botón principal: lo que falta con estos ajustes o, si está todo hecho, todo otra vez.
+  function pendingItems() {
+    const fits = state.queue.filter(itemFits);
+    if (state.mode === "zip" && state.zipOp === "create") return fits;
+    const key = settingsKey();
+    const pending = fits.filter((item) => item.status !== "done" || item.doneWith !== key);
+    return pending.length ? pending : fits;
+  }
+
+  const failedItems = () => state.queue.filter((item) => item.status === "error" && itemFits(item));
+
+  // Al convertir solo una parte, «Sobrescribir» no debe pisar a otro archivo del lote:
+  // el backend protege las entradas y salidas que recibe, no las que se quedan fuera.
+  function clashesWithRest(batch, outputDir) {
+    const key = (path) => {
+      const name = tabDisplayTitle(path).replace(/\.[^.]+$/, "");
+      return (outputDir ? name : `${parentOf(path)}\\${name}`).toLowerCase();
+    };
+    const running = new Set(batch);
+    const rest = new Set();
+    for (const item of state.queue) {
+      if (running.has(item)) continue;
+      rest.add(key(item.path));
+      if (item.output) rest.add(key(item.output));
+    }
+    return batch.some((item) => rest.has(key(item.path)));
+  }
+
+  const PREF_STATE = {
+    imageFormat: "string", videoPreset: "string", videoFormat: "string", audioFormat: "string",
+    audioBitrate: "number", dataFormat: "string", docFormat: "string",
+  };
+  const PREF_SWITCHES = ["vid-gpu", "vid-keep-fps", "vid-autocopy"];
+
+  // Se recuerdan formatos y calidad; carpeta de salida, tamaño y «Sobrescribir», no: cambian en silencio el resultado.
+  function saveConvertPrefs() {
+    const prefs = { quality: Number($("img-quality").value) };
+    for (const key of Object.keys(PREF_STATE)) prefs[key] = state[key];
+    for (const id of PREF_SWITCHES) prefs[id] = $(id).checked;
+    const text = JSON.stringify(prefs);
+    if (text === state.savedPrefs) return;
+    state.savedPrefs = text;
+    try { localStorage.setItem("navaja_convert", text); } catch (_) {}
+  }
+
+  function loadConvertPrefs() {
+    let prefs;
+    try { prefs = JSON.parse(localStorage.getItem("navaja_convert") || "null"); } catch (_) {}
+    if (!prefs || typeof prefs !== "object") return;
+    for (const [key, type] of Object.entries(PREF_STATE)) if (typeof prefs[key] === type) state[key] = prefs[key];
+    for (const id of PREF_SWITCHES) if (typeof prefs[id] === "boolean") $(id).checked = prefs[id];
+    if (prefs.quality >= 1 && prefs.quality <= 100) {
+      $("img-quality").value = prefs.quality;
+      $("img-quality-val").textContent = $("img-quality").value;
+    }
+    if (!["mp4", "webm", "gif"].includes(state.videoFormat)) state.videoFormat = "mp4";
+    if (![128, 192, 256, 320].includes(state.audioBitrate)) state.audioBitrate = 192;
+    document.querySelectorAll("#video-format-segmented .seg").forEach((b) => b.classList.toggle("active", b.dataset.vfmt === state.videoFormat));
+  }
+
+  async function openQueueItem(item) {
+    const path = item.output || item.path;
+    const kind = item.output ? item.outputKind : item.kind;
+    try {
+      if (kind === "dir") {
+        setView("files");
+        activeTab().searchMode = false;
+        await loadTabDirectory(activeTab(), path);
+      } else if (["image", "video", "audio", "pdf"].includes(kind)) await openInViewer(path);
+      else await invoke("open_file_default", { path });
+    } catch (err) {
+      showToast(String(err), "err");
+    }
   }
 
   async function addFilesToQueue(rawPaths) {
@@ -4025,8 +4509,12 @@
       // En modo Audio un vídeo aporta su pista de sonido: no se cambia de modo por él
       const keepAudio = state.mode === "audio"
         && (state.modePicked === "audio" || state.queue.some((q) => q.kind === "audio"));
+      // La cola puede cambiar mientras el motor lee los metadatos.
+      const queued = new Set(state.queue.map((item) => item.path.toLowerCase()));
       for (const item of probed) {
-        if (state.queue.some(q => q.path.toLowerCase() === item.path.toLowerCase())) continue;
+        const path = item.path.toLowerCase();
+        if (queued.has(path)) continue;
+        queued.add(path);
         const family = convertFamily(item.kind, item.ext);
         if (family) families.add(family);
 
@@ -4042,8 +4530,17 @@
           detail: item.error || "",
         });
       }
-      const [only] = families;
-      if (families.size === 1 && !(only === "video" && keepAudio)) {
+      let [only] = families;
+      if (families.size > 1 && !state.queue.some(itemFits)) {
+        // Lote mezclado y nada encaja en este modo: el de la familia con más archivos
+        const count = (f) => state.queue.filter((q) => convertFamily(q.kind, q.ext) === f).length;
+        only = [...families].sort((a, b) => count(b) - count(a))[0];
+        families.clear();
+        families.add(only);
+      }
+      // «Crear ZIP» elegido a mano vale para cualquier archivo
+      const keepZip = state.mode === "zip" && state.modePicked === "zip" && only !== "zip";
+      if (families.size === 1 && !state.busy && !keepZip && !(only === "video" && keepAudio)) {
         if (only === "zip") {
           state.zipOp = "extract";
           document.querySelectorAll("#zip-op-segmented .seg").forEach((b) => {
@@ -4065,35 +4562,39 @@
     $("empty-formats").textContent = MODE_INPUTS[state.mode]
       || (state.zipOp === "extract" ? "ZIP" : t("Cualquier archivo o carpeta"));
     $("clear-queue-btn").disabled = empty || state.busy;
-    $("run-action-btn").disabled = empty || state.busy;
+    updateRunLabel();
 
     const ul = $("queue-list");
     const target = currentTargetLabel();
     ul.innerHTML = state.queue
       .map((item, idx) => {
+        // Lo ya hecho o en marcha se queda como está aunque se cambie de modo
+        const fits = ["done", "running"].includes(item.status) || itemFits(item);
         const tagClass =
+          !fits ? "tag" :
           item.status === "running" ? "tag running" :
           item.status === "done" ? "tag done" :
           item.status === "error" ? "tag err" : "tag";
         const metaClass =
+          !fits ? "row-meta" :
           item.status === "done" ? "row-meta mono ok" :
           item.status === "error" ? "row-meta err" : "row-meta mono";
         // Los textos traducibles llegan como función para seguir al idioma activo
-        const detail = item.detail || item.meta;
+        const detail = !fits ? () => t("No se convierte en este modo") : item.detail || item.meta;
         const metaText = typeof detail === "function" ? detail() : detail;
         const outBtns = item.output
           ? `<button class="icon-btn" data-copy-idx="${idx}" type="button">${t("Copiar")}</button>
              <button class="icon-btn" data-reveal-idx="${idx}" type="button">${t("Ver")}</button>`
           : "";
         return `
-          <li class="queue-row">
+          <li class="queue-row${fits ? "" : " off"}" data-queue-idx="${idx}">
             <div class="row-thumb">${escapeHtml(item.ext.toUpperCase())}</div>
             <div class="row-main">
               <div class="row-name" title="${escapeHtml(item.path)}">${escapeHtml(item.name)}</div>
               <div class="${metaClass}" title="${escapeHtml(metaText)}">${escapeHtml(metaText)}</div>
             </div>
             <div class="${tagClass}">
-              <span class="tag-text">${escapeHtml(item.ext.toUpperCase())} → ${escapeHtml(item.status === "idle" ? target : item.target || target)}</span>
+              <span class="tag-text">${escapeHtml(item.ext.toUpperCase())}${fits ? ` → ${escapeHtml(item.status === "idle" ? target : item.target || target)}` : ""}</span>
             </div>
             <div class="row-actions">
               ${outBtns}
@@ -4104,19 +4605,21 @@
       .join("");
   }
 
-  function startBatchProgress(label) {
+  // progress() añade «2/5» cuando el lote va archivo a archivo
+  function startBatchProgress(label, progress = () => "") {
     clearInterval(state.batchTimerId);
     const startedAt = performance.now();
     state.lastOutputs = [];
     state.batchResult = null;
-    for (const id of ["batch-summary", "batch-timing", "conv-open-dir-btn", "conv-copy-all-btn"]) $(id).hidden = true;
+    for (const id of ["batch-summary", "batch-timing", "conv-open-dir-btn", "conv-copy-all-btn", "conv-stop-btn"]) $(id).hidden = true;
     $("convert-progress-bar").hidden = false;
     $("convert-progress-bar").classList.add("running");
     const tick = () => {
-      $("conv-prog-text").textContent = `${t(label)} · ${decimal(((performance.now() - startedAt) / 1000).toFixed(1))} s`;
+      $("conv-prog-text").textContent = `${t(label)}${progress()} · ${decimal(((performance.now() - startedAt) / 1000).toFixed(1))} s`;
     };
     tick();
     state.batchTimerId = setInterval(tick, 180);
+    return tick;
   }
 
   // result: { ok, ms, summary(), message(), outputs, bytesIn, bytesOut } o { ok: false, error }
@@ -4124,7 +4627,9 @@
     clearInterval(state.batchTimerId);
     state.batchTimerId = 0;
     state.batchResult = result;
-    state.lastOutputs = result.outputs || [];
+    // Todos los resultados que siguen en la lista, no solo los del último intento
+    state.lastOutputs = [...new Set(state.queue.map((item) => item.output).filter(Boolean))];
+    $("conv-stop-btn").hidden = true;
     renderBatchResult();
     // La barra ya cuenta el resultado: el aviso solo hace falta fuera de esta vista
     if (result.error) showToast(result.error, "err");
@@ -4139,6 +4644,7 @@
     badge.hidden = !!r.error;
     badge.className = `badge ${r.ok ? "ok" : "err"}`;
     $("batch-timing").hidden = !!r.error;
+    $("conv-open-dir-btn").hidden = $("conv-copy-all-btn").hidden = !state.lastOutputs.length;
     if (r.error) {
       $("conv-prog-text").textContent = r.error;
       return;
@@ -4151,31 +4657,31 @@
       savings = `${formatBytes(r.bytesIn)} → ${formatBytes(r.bytesOut)}`;
       if (pct) savings += ` · ${t(pct > 0 ? "{n} % menos" : "{n} % más", { n: Math.abs(pct) })}`;
     }
-    $("conv-prog-text").textContent = savings;
-    $("conv-open-dir-btn").hidden = $("conv-copy-all-btn").hidden = !r.outputs.length;
+    $("conv-prog-text").textContent = r.stopped ? t("Parado. El resto sigue pendiente.") : savings;
   }
 
-  // Pasa a la cola el resultado por archivo y suma lo que hace falta para el resumen.
-  function collectBatchItems(items, failText, extra = () => "") {
-    const sum = { bytesIn: 0, bytesOut: 0, outputs: [], done: 0, total: items.length };
-    items.forEach((r, i) => {
-      const item = state.queue[i];
-      if (!item) return;
-      if (r.status !== "done") {
-        item.status = "error";
-        item.detail = r.error || (() => t(failText));
-        return;
-      }
-      item.status = "done";
-      item.output = r.output;
-      item.detail = () => `${formatBytes(r.input_bytes)} → ${formatBytes(r.output_bytes)}${extra(r)}`;
-      if (r.output) sum.outputs.push(r.output);
-      sum.bytesIn += r.input_bytes || 0;
-      sum.bytesOut += r.output_bytes || 0;
-      sum.done++;
-    });
-    return sum;
+  function applyItemResult(item, r, sum, failText, extra = () => "") {
+    if (r.status !== "done") {
+      item.status = "error";
+      item.detail = r.error || (() => t(failText));
+      return;
+    }
+    item.status = "done";
+    item.output = r.output;
+    item.detail = () => `${formatBytes(r.input_bytes)} → ${formatBytes(r.output_bytes)}${extra(r)}`;
+    if (r.output) sum.outputs.push(r.output);
+    sum.bytesIn += r.input_bytes || 0;
+    sum.bytesOut += r.output_bytes || 0;
+    sum.done++;
   }
+
+  const videoDetail = (r) => [
+    "",
+    r.fast_remux ? "remux" : r.encoder,
+    r.target_fps ? `${r.target_fps} fps` : null,
+    r.hdr_to_sdr ? "HDR→SDR" : null,
+    formatMs(r.elapsed_ms),
+  ].filter((x) => x != null).join(" · ");
 
   const BATCH_LABELS = {
     image: "Convirtiendo imágenes",
@@ -4185,136 +4691,141 @@
     doc: "Convirtiendo documentos",
   };
 
-  async function runActiveBatch() {
-    if (state.busy || !state.queue.length) return;
-    state.busy = true;
+  async function runActiveBatch(only = null) {
+    if (state.busy) return;
+    const batch = only || pendingItems();
+    if (!batch.length) return;
     const mode = state.mode;
-    const runningLabel = BATCH_LABELS[mode] || (state.zipOp === "extract" ? "Extrayendo ZIP" : "Creando ZIP");
+    const zipOp = state.zipOp;
+    const settings = batchSettings();
+    const key = settingsKey();
     const target = currentTargetLabel();
-    state.queue.forEach((item) => {
+    const autoCopy = mode === "video" && $("vid-autocopy").checked;
+    if (settings.overwrite && clashesWithRest(batch, settings.outputDir)) settings.overwrite = false;
+    // El backend ya hace vídeo, audio y ZIP de uno en uno: así se ve el avance y se puede parar.
+    // Con «Sobrescribir», el audio va junto para que no se pisen dos entradas con el mismo nombre.
+    const oneByOne = mode === "video" || (mode === "audio" && !settings.overwrite) || (mode === "zip" && zipOp === "extract");
+    const runningLabel = BATCH_LABELS[mode] || (zipOp === "extract" ? "Extrayendo ZIP" : "Creando ZIP");
+    const outputKind = mode === "zip" ? (zipOp === "extract" ? "dir" : "file")
+      : mode === "video" ? (settings.format === "gif" ? "image" : "video")
+      : ["image", "audio"].includes(mode) ? mode : "file";
+
+    state.busy = true;
+    state.stopBatch = false;
+    const setRunning = (item) => {
       item.status = "running";
+      item.detail = () => `${t(runningLabel)}...`;
+    };
+    for (const item of batch) {
       item.target = target;
       item.output = null;
-      item.detail = () => `${t(runningLabel)}...`;
-    });
-    startBatchProgress(runningLabel);
+      item.outputKind = outputKind;
+      item.doneWith = key;
+      if (oneByOne) {
+        item.status = "waiting";
+        item.detail = () => t("En espera");
+      } else setRunning(item);
+    }
+    let current = 0;
+    const many = oneByOne && batch.length > 1;
+    const showProgress = startBatchProgress(runningLabel, () => (many ? ` ${current}/${batch.length}` : ""));
+    if (many) {
+      $("conv-stop-btn").hidden = false;
+      $("conv-stop-btn").disabled = false;
+      $("conv-stop-btn").textContent = t("Parar");
+    }
     renderQueue();
 
-    const paths = state.queue.map((q) => q.path);
-    try {
+    const startedAt = performance.now();
+    const sum = { bytesIn: 0, bytesOut: 0, outputs: [], done: 0, total: batch.length };
+    const convert = async (items) => {
+      const paths = items.map((q) => q.path);
       if (mode === "zip") {
-        await runZipBatch(paths);
+        const res = await invoke("zip_extract_cmd", { path: paths[0], outputDir: settings.output });
+        items[0].status = "done";
+        items[0].output = res.output_dir;
+        items[0].detail = () => `${tn(res.files, "{n} archivo extraído", "{n} archivos extraídos")} · ${formatBytes(res.bytes)}`;
+        sum.outputs.push(res.output_dir);
+        sum.done++;
         return;
       }
-      let res;
-      let sum;
-      if (mode === "image") {
-        res = await invoke("convert_images", {
-          paths,
-          format: state.imageFormat,
-          quality: Number($("img-quality").value) || 85,
-          maxSide: Number($("img-max-side").value) || 0,
-          background: $("img-bg").value.trim() || "#ffffff",
-          outputDir: $("img-outdir").value.trim() || null,
-          overwrite: $("img-overwrite").checked,
-        });
-        sum = collectBatchItems(res.items, "Error al convertir");
-      } else if (mode === "video") {
-        res = await invoke("shrink_videos", {
-          paths,
-          presetOrMb: $("vid-custom-mb").value.trim() || state.videoPreset,
-          format: state.videoFormat,
-          gpu: $("vid-gpu").checked,
-          keepFps: $("vid-keep-fps").checked,
-          outputDir: $("vid-outdir").value.trim() || null,
-          autoCopy: $("vid-autocopy").checked,
-        });
-        sum = collectBatchItems(res.items, "Error al encoger", (r) => [
-          "",
-          r.fast_remux ? "remux" : r.encoder,
-          r.target_fps ? `${r.target_fps} fps` : null,
-          r.hdr_to_sdr ? "HDR→SDR" : null,
-          formatMs(r.elapsed_ms),
-        ].filter((x) => x != null).join(" · "));
-      } else {
-        const outputDir = $(`${mode}-outdir`).value.trim() || null;
-        const overwrite = $(`${mode}-overwrite`).checked;
-        res = mode === "audio"
-          ? await invoke("convert_audio_files", {
-              paths,
-              target: state.audioFormat,
-              bitrateKbps: state.audioBitrate,
-              outputDir,
-              overwrite,
-            })
-          : await invoke("convert_data_files", {
-              paths,
-              format: mode === "doc" ? state.docFormat : state.dataFormat,
-              kind: mode,
-              outputDir,
-              overwrite,
-            });
-        sum = collectBatchItems(res.items, "Error al convertir");
+      const command = { image: "convert_images", video: "shrink_videos", audio: "convert_audio_files" }[mode] || "convert_data_files";
+      const res = await invoke(command, { paths, ...settings, ...(mode === "video" ? { autoCopy: false } : {}) });
+      const failText = mode === "video" ? "Error al encoger" : "Error al convertir";
+      items.forEach((item, i) => applyItemResult(item, res.items[i] || { status: "error" }, sum, failText, mode === "video" ? videoDetail : undefined));
+    };
+
+    try {
+      if (mode === "zip" && zipOp === "create") {
+        await runZipCreate(batch, settings.output);
+        return;
       }
-      const copied = !!res.copied;
+      if (oneByOne) {
+        for (const item of batch) {
+          if (state.stopBatch) break;
+          current++;
+          showProgress();
+          setRunning(item);
+          renderQueue();
+          try {
+            await convert([item]);
+          } catch (err) {
+            item.status = "error";
+            item.detail = String(err);
+          }
+        }
+      } else {
+        await convert(batch);
+      }
+      let copied = false;
+      if (autoCopy && sum.outputs.length) {
+        copied = await invoke("copy_to_clipboard", { paths: sum.outputs }).then(() => true, (err) => {
+          showToast(String(err), "err");
+          return false;
+        });
+      }
+      const stopped = batch.some((item) => item.status === "waiting");
+      const ok = sum.done === sum.total;
+      const ms = performance.now() - startedAt;
       finishBatchProgress({
         ...sum,
-        ok: res.ok,
-        ms: res.elapsed_ms,
-        summary: () => t(copied ? "{ok}/{total} · Copiado" : "{ok}/{total} listos", { ok: sum.done, total: sum.total }),
-        message: () => res.ok
-          ? t(copied ? "Vídeo listo y copiado al portapapeles ({time})" : "Lote completado en {time}", { time: formatMs(res.elapsed_ms) })
-          : t("Lote terminado con avisos"),
+        ok,
+        stopped,
+        ms,
+        summary: () => t(mode === "zip" ? "{ok}/{total} extraídos" : copied ? "{ok}/{total} · Copiado" : "{ok}/{total} listos", { ok: sum.done, total: sum.total }),
+        message: () => ok
+          ? t(copied ? "Vídeo listo y copiado al portapapeles ({time})" : "Lote completado en {time}", { time: formatMs(ms) })
+          : stopped ? t("Parado. El resto sigue pendiente.") : t("Lote terminado con avisos"),
       });
     } catch (err) {
-      state.queue.forEach((item) => {
+      for (const item of batch) {
         if (item.status === "running") { item.status = "error"; item.detail = String(err); }
-      });
+      }
       finishBatchProgress({ ok: false, error: String(err) });
     } finally {
+      for (const item of batch) {
+        if (item.status === "waiting") { item.status = "idle"; item.detail = ""; }
+      }
       state.busy = false;
       renderQueue();
     }
   }
 
-  async function runZipBatch(paths) {
-    const explicitOut = $("zip-output-path").value.trim() || null;
-    if (state.zipOp === "create") {
-      const res = await invoke("zip_create_cmd", { paths, output: explicitOut });
-      state.queue.forEach((item) => {
-        item.status = "done";
-        item.output = res.output;
-        item.detail = () => t("En {name}", { name: tabDisplayTitle(res.output) });
-      });
-      finishBatchProgress({
-        ok: true,
-        ms: res.elapsed_ms,
-        bytesIn: res.input_bytes,
-        bytesOut: res.output_bytes,
-        outputs: [res.output],
-        summary: () => tn(res.files, "{n} archivo → ZIP", "{n} archivos → ZIP"),
-        message: () => t("ZIP creado ({size}) en {time}", { size: formatBytes(res.output_bytes), time: formatMs(res.elapsed_ms) }),
-      });
-      return;
+  async function runZipCreate(batch, output) {
+    const res = await invoke("zip_create_cmd", { paths: batch.map((q) => q.path), output });
+    for (const item of batch) {
+      item.status = "done";
+      item.output = res.output;
+      item.detail = () => t("En {name}", { name: tabDisplayTitle(res.output) });
     }
-    const outputs = [];
-    const total = state.queue.length;
-    let ms = 0;
-    for (const item of state.queue) {
-      try {
-        const res = await invoke("zip_extract_cmd", { path: item.path, outputDir: explicitOut });
-        item.status = "done";
-        item.output = res.output_dir;
-        item.detail = () => `${tn(res.files, "{n} archivo extraído", "{n} archivos extraídos")} · ${formatBytes(res.bytes)}`;
-        outputs.push(res.output_dir);
-        ms += res.elapsed_ms;
-      } catch (e) {
-        item.status = "error";
-        item.detail = String(e);
-      }
-    }
-    const summary = () => t("{ok}/{total} extraídos", { ok: outputs.length, total });
-    finishBatchProgress({ ok: outputs.length === total, ms, bytesIn: 0, bytesOut: 0, outputs, summary, message: summary });
+    finishBatchProgress({
+      ok: true,
+      ms: res.elapsed_ms,
+      bytesIn: res.input_bytes,
+      bytesOut: res.output_bytes,
+      summary: () => tn(res.files, "{n} archivo → ZIP", "{n} archivos → ZIP"),
+      message: () => t("ZIP creado ({size}) en {time}", { size: formatBytes(res.output_bytes), time: formatMs(res.elapsed_ms) }),
+    });
   }
 
   // ========= VISTA PDF =========
@@ -4326,20 +4837,32 @@
       showToast(t("Selecciona archivos con extensión .pdf."), "err");
       return;
     }
+    // probe_files informa de cada PDF por separado en una sola llamada al motor.
+    const failed = [];
     try {
-      const infos = await invoke("pdf_probe", { paths: cleaned });
-      for (const info of infos) {
-        const parts = info.path.split(/[\\/]/);
-        state.pdfList.push({
-          ...info,
-          name: parts[parts.length - 1] || info.path,
-        });
+      const results = await invoke("probe_files", { paths: cleaned });
+      for (const { path, pdf, error } of results) {
+        const name = tabDisplayTitle(path);
+        if (pdf) state.pdfList.push({ ...pdf, name });
+        else failed.push(`${name}: ${error || t("No se pudo abrir el archivo.")}`);
       }
-      if (state.pdfActiveIdx >= state.pdfList.length) state.pdfActiveIdx = 0;
-      renderPdfList();
-    } catch (err) {
-      showToast(String(err), "err");
+    } catch (error) {
+      showToast(String(error), "err");
+      return;
     }
+    if (state.pdfActiveIdx >= state.pdfList.length) state.pdfActiveIdx = 0;
+    renderPdfList();
+    if (failed.length === 1) showToast(failed[0], "err");
+    else if (failed.length) showToast(t("No se pudieron añadir {n} PDF. {error}", { n: failed.length, error: failed[0] }), "err");
+  }
+
+  function movePdf(i, delta) {
+    const j = i + delta;
+    if (j < 0 || j >= state.pdfList.length) return;
+    const active = state.pdfList[state.pdfActiveIdx];
+    [state.pdfList[i], state.pdfList[j]] = [state.pdfList[j], state.pdfList[i]];
+    state.pdfActiveIdx = state.pdfList.indexOf(active);
+    renderPdfList();
   }
 
   function setPdfOp(op) {
@@ -4461,6 +4984,13 @@
   }
 
   function populateStaticCatalog(b) {
+    // Un formato recordado puede no existir ya en esta versión
+    const known = (key, list, fallback) => { if (list && !list.includes(state[key])) state[key] = fallback; };
+    known("imageFormat", b.image_targets, "jpg");
+    known("audioFormat", b.audio_targets, "mp3");
+    known("dataFormat", b.data_targets, "json");
+    known("docFormat", b.doc_targets, "html");
+    known("videoPreset", b.video_presets.map((p) => p.id), "discord");
     $("sys-version-badge").textContent = `v${b.app_version}`;
     $("rail-status-text").textContent = t("{n} hilos CPU", { n: b.cpu_threads });
     $("image-format-chips").innerHTML = b.image_targets
@@ -4709,7 +5239,7 @@
       const input = $("fx-filter-input");
       activeTab().searchMode = true;
       $("fx-filter-box").dataset.mode = "deep";
-      input.placeholder = t("Buscar recursivo (*patron*) + Enter");
+      renderFilterHint();
       input.value = early.query;
       input.focus();
       input.setSelectionRange(early.start, early.end);
@@ -4727,11 +5257,21 @@
   function hideCtx() { $("fx-ctx").hidden = true; }
   function showCtx(x, y) {
     const menu = $("fx-ctx");
+    const sel = getSelectedEntries(activeTab());
+    const usable = {
+      convert: sel.some(isConvertible),
+      pdf: sel.some((e) => !e.is_dir && e.kind === "pdf"),
+      "zip-extract": sel.length === 1 && !sel[0].is_dir && sel[0].ext === "zip",
+      paste: state.cutPaths.size > 0,
+      "new-folder": sel.length === 0,
+    };
+    menu.querySelectorAll("[data-ctx]").forEach((b) => { b.hidden = !(usable[b.dataset.ctx] ?? sel.length > 0); });
+    menu.querySelectorAll(".ctx-sep").forEach((s) => { s.hidden = !sel.length; });
     menu.hidden = false;
     const mw = menu.offsetWidth || 210;
     const mh = menu.offsetHeight || 260;
-    menu.style.left = `${Math.min(x, window.innerWidth - mw - 8)}px`;
-    menu.style.top = `${Math.min(y, window.innerHeight - mh - 8)}px`;
+    menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - mw - 8))}px`;
+    menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - mh - 8))}px`;
   }
 
   // ========= EVENTOS =========
@@ -4793,18 +5333,10 @@
 
     // Archivos: Navegación y Breadcrumbs
     $("fx-back-btn").addEventListener("click", () => {
-      const tab = activeTab();
-      if (tab.histIndex > 0) {
-        tab.histIndex--;
-        loadTabDirectory(tab, tab.history[tab.histIndex], { pushHistory: false });
-      }
+      goHistory(-1);
     });
     $("fx-fwd-btn").addEventListener("click", () => {
-      const tab = activeTab();
-      if (tab.histIndex < tab.history.length - 1) {
-        tab.histIndex++;
-        loadTabDirectory(tab, tab.history[tab.histIndex], { pushHistory: false });
-      }
+      goHistory(1);
     });
     $("fx-up-btn").addEventListener("click", () => {
       const tab = activeTab();
@@ -4823,7 +5355,7 @@
       }
     });
     $("fx-path-box").addEventListener("click", (e) => {
-      if (!e.target.closest("[data-crumb]") && $("fx-path-form").hidden) {
+      if (!e.target.closest("[data-crumb], #fx-lock-btn") && $("fx-path-form").hidden) {
         enterPathEdit();
       }
     });
@@ -4877,6 +5409,7 @@
 
     // Conmutadores de barra inferior de Archivos
     $("fx-dirs-first-btn").addEventListener("click", toggleDirsFirst);
+    $("fx-lock-btn").addEventListener("click", toggleViewLock);
     $("fx-color-icons-btn").addEventListener("click", toggleColorIcons);
 
     // Paleta «Ir a carpeta» (Ctrl+P)
@@ -4954,7 +5487,11 @@
       $("fx-filter-box").dataset.mode = tab.searchMode ? "deep" : "filter";
       renderFilterHint();
       $("fx-filter-input").focus();
-      if (!tab.searchMode) {
+      const query = $("fx-filter-input").value;
+      if (tab.searchMode) {
+        if (query.trim()) runDeepSearch(tab, query);
+      } else {
+        tab.filterQuery = query;
         loadTabDirectory(tab, tab.path, { pushHistory: false });
       }
     });
@@ -4977,6 +5514,7 @@
         renderFileCount();
         $("fx-viewport").scrollTop = 0;
         renderVirtualRows();
+        updateSelectionUI();
       }
     });
 
@@ -4986,8 +5524,17 @@
         if (tab.searchMode) {
           e.preventDefault();
           runDeepSearch(tab, $("fx-filter-input").value);
+          return;
         }
+      }
+      if (e.key === "Enter" || e.key === "ArrowDown") {
+        // Del filtro a la lista sin soltar el teclado
+        e.preventDefault();
+        e.stopPropagation();
+        $("fx-viewport").focus({ preventScroll: true });
+        moveFocusTo(Math.max(0, activeTab().focus), false);
       } else if (e.key === "Escape") {
+        e.stopPropagation();
         $("fx-filter-clear").click();
         $("fx-viewport").focus();
       }
@@ -4996,7 +5543,10 @@
     $("fx-filter-clear").addEventListener("click", () => {
       const tab = activeTab();
       $("fx-filter-input").value = "";
+      clearTimeout(state.searchDebounce);
       if (tab.searchMode) {
+        tab.searchMode = false;
+        tab.searchQuery = tab.filterQuery = "";
         loadTabDirectory(tab, tab.path, { pushHistory: false });
       } else {
         tab.filterQuery = "";
@@ -5010,17 +5560,9 @@
       const btn = e.target.closest("[data-sort]");
       if (!btn) return;
       const sortKey = btn.dataset.sort;
-      if (!["nombre", "tamano", "fecha"].includes(sortKey)) return;
+      if (!SORT_KEYS.includes(sortKey)) return;
       const tab = activeTab();
-      if (tab.sort === sortKey) {
-        tab.sortDir = tab.sortDir === 1 ? -1 : 1;
-        applyLocalFilter(tab);
-        syncActiveTabUI();
-      } else {
-        tab.sort = sortKey;
-        tab.sortDir = 1;
-        if (!tab.searchMode) loadTabDirectory(tab, tab.path, { pushHistory: false });
-      }
+      changeView({ sort: sortKey, sortDir: tab.sort === sortKey ? -tab.sortDir : 1 });
     });
 
     // Archivos: Virtual scroll + selección + doble clic + menú contextual
@@ -5095,6 +5637,7 @@
     }
 
     fxVp.addEventListener("pointerdown", (e) => {
+      state.suppressNextRowClick = false;
       if (e.button !== 0 || state.view !== "files") return;
       hideCtx();
       const handle = e.target.closest(".fx-drag-handle[data-drag-idx]");
@@ -5179,6 +5722,25 @@
     window.addEventListener("pointerup", finishExplorerPointer);
     window.addEventListener("pointercancel", finishExplorerPointer);
 
+    // Clic en el hueco: quitar la selección
+    fxVp.addEventListener("click", (e) => {
+      if (state.suppressNextRowClick) { state.suppressNextRowClick = false; return; }
+      if (e.target.closest(".fx-row, .fx-group-row") || e.ctrlKey || e.shiftKey || e.metaKey) return;
+      if (activeTab().selected.size) clearSelection();
+    });
+
+    // Botón central: abrir carpeta en otra pestaña, o cerrar la pestaña
+    fxVp.addEventListener("mousedown", (e) => { if (e.button === 1 && e.target.closest(".fx-row")) e.preventDefault(); });
+    fxVp.addEventListener("auxclick", (e) => {
+      const row = e.button === 1 && e.target.closest(".fx-row[data-idx]");
+      const entry = row && activeTab().filtered[Number(row.dataset.idx)];
+      if (entry?.is_dir) openInNewTab(entry.full_path);
+    });
+    $("fx-tab-list").addEventListener("auxclick", (e) => {
+      const tabEl = e.button === 1 && e.target.closest("[data-tab-id]");
+      if (tabEl) closeTabById(Number(tabEl.dataset.tabId));
+    });
+
     $("fx-rows").addEventListener("click", (e) => {
       if (state.suppressNextRowClick) {
         state.suppressNextRowClick = false;
@@ -5191,6 +5753,13 @@
       const tab = activeTab();
       const entry = tab.filtered[idx];
       if (!entry) return;
+      // Doble clic por e.detail: la fila se repinta entre los dos clics y Chromium no manda «dblclick»
+      const second = e.detail === 2 && state.lastClickPath === entry.full_path;
+      state.lastClickPath = entry.full_path;
+      if (second && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+        actionOpenEntry(entry);
+        return;
+      }
 
       if (e.shiftKey && tab.anchor >= 0) {
         const [a, b] = idx >= tab.anchor ? [tab.anchor, idx] : [idx, tab.anchor];
@@ -5210,17 +5779,21 @@
       updateSelectionUI();
     });
 
-    $("fx-rows").addEventListener("dblclick", (e) => {
-      const row = e.target.closest(".fx-row[data-idx]");
-      if (!row) return;
-      const entry = activeTab().filtered[Number(row.dataset.idx)];
-      actionOpenEntry(entry);
-    });
-
-    $("fx-rows").addEventListener("contextmenu", (e) => {
+    fxVp.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       const row = e.target.closest(".fx-row[data-idx]");
-      if (!row) return;
+      if (!row && e.button !== 2) {
+        // Tecla Menú o Mayús+F10: junto al archivo enfocado y con el foco dentro
+        const at = (document.querySelector("#fx-rows .fx-row.focused") || fxVp).getBoundingClientRect();
+        showCtx(at.left + 40, at.top + ROW_H);
+        document.querySelector("#fx-ctx [data-ctx]:not([hidden])")?.focus();
+        return;
+      }
+      if (!row) {
+        clearSelection();
+        showCtx(e.clientX, e.clientY);
+        return;
+      }
       const idx = Number(row.dataset.idx);
       const tab = activeTab();
       const entry = tab.filtered[idx];
@@ -5242,7 +5815,7 @@
       const act = item.dataset.ctx;
       hideCtx();
       const tab = activeTab();
-      const focused = tab.filtered[tab.focus] || getSelectedEntries(tab)[0];
+      const focused = currentEntry(tab);
       if (act === "open") actionOpenEntry(focused);
       else if (act === "quicklook") { if (!state.quickLookOpen) toggleQuickLook(); }
       else if (act === "reveal") actionRevealEntry(focused);
@@ -5250,7 +5823,11 @@
       else if (act === "pdf") sendSelectedToPdf();
       else if (act === "zip-create") actionZipCreateSelected();
       else if (act === "zip-extract") actionZipExtractSelected();
+      else if (act === "cut") actionCutSelected();
+      else if (act === "paste") actionPasteCut();
       else if (act === "copy") actionCopySelected();
+      else if (act === "copy-path") actionCopyPaths();
+      else if (act === "new-folder") actionCreateFolder();
       else if (act === "duplicate") actionDuplicateSelected();
       else if (act === "rename") actionRenameSelected();
       else if (act === "trash") actionTrashSelected();
@@ -5272,11 +5849,11 @@
 
     $("detail-open-btn").addEventListener("click", () => {
       const tab = activeTab();
-      actionOpenEntry(tab.filtered[tab.focus] || getSelectedEntries(tab)[0]);
+      actionOpenEntry(currentEntry(tab));
     });
     $("detail-reveal-btn").addEventListener("click", () => {
       const tab = activeTab();
-      actionRevealEntry(tab.filtered[tab.focus] || getSelectedEntries(tab)[0]);
+      actionRevealEntry(currentEntry(tab));
     });
     $("detail-send-convert").addEventListener("click", sendSelectedToConvert);
     $("detail-send-pdf").addEventListener("click", sendSelectedToPdf);
@@ -5284,7 +5861,7 @@
     $("detail-trash-btn").addEventListener("click", actionTrashSelected);
     $("detail-hash-btn").addEventListener("click", async () => {
       const tab = activeTab();
-      const entry = tab.filtered[tab.focus] || getSelectedEntries(tab)[0];
+      const entry = currentEntry(tab);
       if (!entry || entry.is_dir) return;
       try {
         const res = await invoke("hash_file", { path: entry.full_path });
@@ -5387,13 +5964,14 @@
       const raw = $("add-path-input").value.trim();
       if (!raw) return;
       $("add-path-input").value = "";
-      addFilesToQueue([raw]);
+      addFilesToQueue(splitPaths(raw));
     });
     $("clear-queue-btn").addEventListener("click", () => {
       if (state.busy) return;
       state.queue = [];
       state.lastOutputs = [];
       state.batchResult = null;
+      state.modePicked = null;
       $("convert-progress-bar").hidden = true;
       renderQueue();
     });
@@ -5404,8 +5982,8 @@
       if (cp) {
         const item = state.queue[Number(cp.dataset.copyIdx)];
         if (item?.output) {
-          await invoke("copy_to_clipboard", { paths: [item.output] }).catch((err) => showToast(String(err), "err"));
-          showToast(t("Archivo copiado."), "ok");
+          await invoke("copy_to_clipboard", { paths: [item.output] })
+            .then(() => showToast(t("Archivo copiado."), "ok"), (err) => showToast(String(err), "err"));
         }
         return;
       }
@@ -5415,7 +5993,26 @@
         if (item?.output) invoke("reveal_file", { path: item.output }).catch((err) => showToast(String(err), "err"));
       }
     });
-    $("run-action-btn").addEventListener("click", runActiveBatch);
+    $("run-action-btn").addEventListener("click", () => runActiveBatch());
+    $("conv-retry-btn").addEventListener("click", () => runActiveBatch(failedItems()));
+    $("conv-stop-btn").addEventListener("click", () => {
+      state.stopBatch = true;
+      $("conv-stop-btn").disabled = true;
+      $("conv-stop-btn").textContent = t("Parando…");
+    });
+    // Tras cualquier ajuste: recordar y recontar lo pendiente
+    for (const type of ["click", "input", "change"]) {
+      document.querySelector("#view-convert .inspector").addEventListener(type, (e) => {
+        if (e.target.closest("#run-action-btn")) return;
+        saveConvertPrefs();
+        updateRunLabel();
+      });
+    }
+    $("queue-list").addEventListener("dblclick", (e) => {
+      const row = e.target.closest("[data-queue-idx]");
+      const item = row && !e.target.closest("button") && state.queue[Number(row.dataset.queueIdx)];
+      if (item) openQueueItem(item);
+    });
 
     // PDF
     $("pdf-add-form").addEventListener("submit", (e) => {
@@ -5423,7 +6020,7 @@
       const raw = $("pdf-add-input").value.trim();
       if (!raw) return;
       $("pdf-add-input").value = "";
-      addPdfFiles([raw]);
+      addPdfFiles(splitPaths(raw));
     });
     $("pdf-clear-btn").addEventListener("click", () => {
       if (state.pdfBusy) return;
@@ -5444,20 +6041,14 @@
     });
     $("pdf-list").addEventListener("click", (e) => {
       const up = e.target.closest("[data-pdf-up]");
-      if (up) {
-        const i = Number(up.dataset.pdfUp);
-        if (i > 0) { [state.pdfList[i - 1], state.pdfList[i]] = [state.pdfList[i], state.pdfList[i - 1]]; renderPdfList(); }
-        return;
-      }
+      if (up) { movePdf(Number(up.dataset.pdfUp), -1); return; }
       const dn = e.target.closest("[data-pdf-down]");
-      if (dn) {
-        const i = Number(dn.dataset.pdfDown);
-        if (i < state.pdfList.length - 1) { [state.pdfList[i + 1], state.pdfList[i]] = [state.pdfList[i], state.pdfList[i + 1]]; renderPdfList(); }
-        return;
-      }
+      if (dn) { movePdf(Number(dn.dataset.pdfDown), 1); return; }
       const rm = e.target.closest("[data-pdf-rm]");
       if (rm) {
-        state.pdfList.splice(Number(rm.dataset.pdfRm), 1);
+        const gone = Number(rm.dataset.pdfRm);
+        state.pdfList.splice(gone, 1);
+        if (gone < state.pdfActiveIdx) state.pdfActiveIdx--;
         state.pdfActiveIdx = Math.min(state.pdfActiveIdx, Math.max(0, state.pdfList.length - 1));
         renderPdfList();
         return;
@@ -5489,6 +6080,10 @@
     // Otra ventana de Navaja ha cambiado el idioma
     window.addEventListener("storage", (e) => {
       if (e.key === "navaja_lang") setLanguage(e.newValue, false);
+      if (e.key === VIEWS_KEY) {
+        state.views = readViews();
+        if (activeTab().path) syncActiveTabUI({ preserveFilterInput: true });
+      }
     });
     $("win-int-apply").addEventListener("click", applyWindowsIntegration);
     for (const [id] of WIN_SWITCHES) $(id).addEventListener("change", renderWindowsNote);
@@ -5991,6 +6586,27 @@
         return;
       }
       const inInput = ["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName);
+      // Con el foco del teclado en un botón, Intro y Espacio lo pulsan
+      const onButton = [" ", "Enter"].includes(e.key) && !!document.activeElement?.matches("button:focus-visible");
+
+      if (!$("fx-ctx").hidden) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          hideCtx();
+          $("fx-viewport").focus({ preventScroll: true });
+        } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          const items = [...document.querySelectorAll("#fx-ctx [data-ctx]:not([hidden])")];
+          const at = items.indexOf(document.activeElement);
+          items[(at + (e.key === "ArrowDown" ? 1 : at < 0 ? 0 : -1) + items.length) % items.length].focus();
+        }
+        return;
+      }
+      if (e.ctrlKey && e.key === "Enter" && (state.view === "convert" || state.view === "pdf")) {
+        e.preventDefault();
+        $(state.view === "convert" ? "run-action-btn" : "pdf-run-btn").click();
+        return;
+      }
 
       if (e.key === "F11") {
         e.preventDefault();
@@ -6239,7 +6855,7 @@
         const tab = activeTab();
         tab.searchMode = true;
         $("fx-filter-box").dataset.mode = "deep";
-        $("fx-filter-input").placeholder = t("Buscar recursivo (*patron*) + Enter");
+        renderFilterHint();
         $("fx-filter-input").focus();
         $("fx-filter-input").select();
         return;
@@ -6249,18 +6865,32 @@
         const tab = activeTab();
         if (tab.searchMode) {
           tab.searchMode = false;
+          tab.filterQuery = $("fx-filter-input").value;
           loadTabDirectory(tab, tab.path, { pushHistory: false });
         }
         $("fx-filter-box").dataset.mode = "filter";
-        $("fx-filter-input").placeholder = t("Filtrar carpeta (Ctrl+F)");
+        renderFilterHint();
         $("fx-filter-input").focus();
         $("fx-filter-input").select();
         return;
       }
 
-      if (inInput) return;
+      if (inInput || onButton) return;
 
       const tab = activeTab();
+      if (e.key === " " && state.typeAhead && performance.now() - state.typeAheadAt < 900) {
+        e.preventDefault();
+        typeAhead(" ");
+        return;
+      }
+      if (e.key === "Escape") {
+        if (tab.selected.size) clearSelection();
+        else if (state.cutPaths.size) setCutPaths([]);
+        return;
+      }
+      if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "x") { e.preventDefault(); actionCutSelected(); return; }
+      if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "v") { e.preventDefault(); actionPasteCut(); return; }
+      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "c") { e.preventDefault(); actionCopyPaths(); return; }
       if (e.altKey && e.key === "ArrowLeft") { e.preventDefault(); $("fx-back-btn").click(); return; }
       if (e.altKey && e.key === "ArrowRight") { e.preventDefault(); $("fx-fwd-btn").click(); return; }
       if (e.altKey && e.key === "ArrowUp") { e.preventDefault(); $("fx-up-btn").click(); return; }
@@ -6279,31 +6909,29 @@
         return;
       }
       if (e.key === "Backspace" && tab.parent) { e.preventDefault(); loadTabDirectory(tab, tab.parent); return; }
-      if (e.key === "Enter" && tab.focus >= 0 && tab.filtered[tab.focus]) {
+      if (e.key === "Enter" && currentEntry(tab)) {
         e.preventDefault();
-        actionOpenEntry(tab.filtered[tab.focus]);
+        const entry = currentEntry(tab);
+        if (e.ctrlKey && entry.is_dir) openInNewTab(entry.full_path);
+        else actionOpenEntry(entry);
         return;
       }
-      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-        if (!tab.filtered.length) return;
+      const pageRows = Math.max(1, Math.floor($("fx-viewport").clientHeight / ROW_H) - 1);
+      const last = tab.filtered.length - 1;
+      const target = {
+        ArrowDown: tab.focus < 0 ? 0 : tab.focus + 1,
+        ArrowUp: tab.focus < 0 ? 0 : tab.focus - 1,
+        PageDown: Math.max(0, tab.focus) + pageRows,
+        PageUp: tab.focus - pageRows,
+        Home: 0,
+        End: last,
+      }[e.key];
+      if (target != null) {
         e.preventDefault();
-        const delta = e.key === "ArrowDown" ? 1 : -1;
-        const next = Math.max(0, Math.min(tab.filtered.length - 1, (tab.focus < 0 ? 0 : tab.focus + delta)));
-        tab.focus = next;
-        if (!e.shiftKey) {
-          tab.selected.clear();
-          tab.selected.add(tab.filtered[next].full_path);
-          tab.anchor = next;
-        } else {
-          const anc = tab.anchor < 0 ? next : tab.anchor;
-          const [a, b] = next >= anc ? [anc, next] : [next, anc];
-          tab.selected.clear();
-          for (let i = a; i <= b; i++) tab.selected.add(tab.filtered[i].full_path);
-        }
-        ensureIndexVisible(next);
-        renderVirtualRows();
-        updateSelectionUI();
+        moveFocusTo(target, e.shiftKey);
+        return;
       }
+      if (e.key.length === 1 && e.key !== " " && !e.ctrlKey && !e.altKey && !e.metaKey) typeAhead(e.key);
     });
 
     // Redimensionar ventana / stage -> recalcular filas virtualizadas y visor
@@ -6318,6 +6946,8 @@
         applyPdfDisplaySize();
       }
     };
+    // Al volver a Navaja, la carpeta refleja lo que haya cambiado fuera
+    window.addEventListener("focus", refreshSilently);
     window.addEventListener("resize", () => {
       if (state.view === "files") renderVirtualRows();
       else handleViewerLayout();
@@ -6397,6 +7027,7 @@
   applyRailState();
   applyExplorerPrefs();
   bindEvents();
+  loadConvertPrefs();
   renderQueue();
   if (state.lang !== "es") applyLanguage();
   bootFast();

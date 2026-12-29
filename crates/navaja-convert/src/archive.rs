@@ -1,7 +1,8 @@
-use navaja_core::unique_path;
+use navaja_core::persist_unique;
 use navaja_fs::is_cloud_only;
 use serde::Serialize;
 use std::{
+    collections::HashSet,
     fs::{self, File},
     io::{self, BufWriter, Write},
     path::{Component, Path, PathBuf},
@@ -63,6 +64,8 @@ fn sanitize_zip_entry_path(raw_name: &str) -> io::Result<PathBuf> {
                 format!("Recorrido padre «..» bloqueado (zip-slip): «{raw_name}»"),
             ));
         }
+        navaja_fs::validate_windows_name(seg)
+            .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e))?;
         let seg_path = Path::new(seg);
         let mut comps = seg_path.components();
         match (comps.next(), comps.next()) {
@@ -88,6 +91,43 @@ fn path_to_zip_name(rel: &Path) -> String {
         .join("/")
 }
 
+// No comparar rutas completas por texto: una entrada puede venir de una carpeta
+// relativa, con otra capitalización o a través de un alias del directorio.
+fn same_output(path: &Path, output: &Path) -> bool {
+    if path == output {
+        return true;
+    }
+    let Some(name) = path.file_name() else {
+        return false;
+    };
+    if !output.file_name().is_some_and(|s| {
+        s.to_string_lossy().to_lowercase() == name.to_string_lossy().to_lowercase()
+    }) {
+        return false;
+    }
+    matches!((path.canonicalize(), output.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+fn archive_root(src: &Path, used: &mut HashSet<String>) -> PathBuf {
+    let base = PathBuf::from(
+        src.file_name()
+            .unwrap_or_else(|| std::ffi::OsStr::new("carpeta")),
+    );
+    let mut name = base.clone();
+    let mut index = 1u64;
+    while !used.insert(name.to_string_lossy().to_lowercase()) {
+        let mut next = base.file_stem().unwrap_or_default().to_owned();
+        next.push(format!(" ({index})"));
+        if let Some(ext) = base.extension() {
+            next.push(".");
+            next.push(ext);
+        }
+        name = PathBuf::from(next);
+        index += 1;
+    }
+    name
+}
+
 /// Crea un archivo ZIP (DEFLATE puro en Rust) a partir de archivos y carpetas recursivas,
 /// omitiendo archivos OneDrive `CLOUD_ONLY`.
 pub fn zip_create(paths: &[PathBuf], output_zip: &Path) -> io::Result<ZipCreateResult> {
@@ -103,7 +143,7 @@ pub fn zip_create(paths: &[PathBuf], output_zip: &Path) -> io::Result<ZipCreateR
     {
         fs::create_dir_all(parent)?;
     }
-    let out_abs = std::path::absolute(output_zip).unwrap_or_else(|_| output_zip.to_path_buf());
+    let mut roots = HashSet::new();
     let parent = output_zip
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -130,29 +170,22 @@ pub fn zip_create(paths: &[PathBuf], output_zip: &Path) -> io::Result<ZipCreateR
                 skipped_cloud += 1;
                 continue;
             }
+            let root_name = archive_root(src, &mut roots);
             if src.is_file() {
-                let abs = std::path::absolute(src).unwrap_or_else(|_| src.clone());
-                if abs == out_abs {
-                    continue;
-                }
-                let name = src
-                    .file_name()
-                    .ok_or_else(|| io::Error::other("Nombre de archivo inválido."))?
-                    .to_string_lossy()
-                    .into_owned();
+                let name = path_to_zip_name(&root_name);
                 zip.start_file(&name, options).map_err(io::Error::other)?;
                 let mut f = File::open(src)?;
                 input_bytes += io::copy(&mut f, &mut zip)?;
                 files += 1;
             } else if src.is_dir() {
-                let root_name = src
-                    .file_name()
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| PathBuf::from("carpeta"));
-                for entry in WalkDir::new(src).sort_by_file_name() {
+                let mut entries = WalkDir::new(src).sort_by_file_name().into_iter();
+                while let Some(entry) = entries.next() {
                     let entry = entry.map_err(io::Error::other)?;
                     let p = entry.path();
                     if is_cloud_only(p) {
+                        if entry.file_type().is_dir() {
+                            entries.skip_current_dir();
+                        }
                         skipped_cloud += 1;
                         continue;
                     }
@@ -170,8 +203,7 @@ pub fn zip_create(paths: &[PathBuf], output_zip: &Path) -> io::Result<ZipCreateR
                         zip.add_directory(format!("{zname}/"), options)
                             .map_err(io::Error::other)?;
                     } else if entry.file_type().is_file() {
-                        let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
-                        if abs == out_abs {
+                        if same_output(p, tmp.path()) || same_output(p, output_zip) {
                             continue;
                         }
                         zip.start_file(&zname, options).map_err(io::Error::other)?;
@@ -187,10 +219,10 @@ pub fn zip_create(paths: &[PathBuf], output_zip: &Path) -> io::Result<ZipCreateR
         inner.flush()?;
     }
 
-    tmp.persist(output_zip).map_err(|e| e.error)?;
-    let output_bytes = fs::metadata(output_zip)?.len();
+    let output_bytes = tmp.as_file().metadata()?.len();
+    let output = persist_unique(tmp, output_zip)?;
     Ok(ZipCreateResult {
-        output: output_zip.to_path_buf(),
+        output,
         files,
         skipped_cloud,
         input_bytes,
@@ -200,7 +232,7 @@ pub fn zip_create(paths: &[PathBuf], output_zip: &Path) -> io::Result<ZipCreateR
 }
 
 /// Extrae un archivo ZIP en `dest_dir` con protección estricta contra *zip-slip*
-/// y preservando archivos existentes mediante `unique_path`.
+/// y preservando archivos existentes mediante `persist_unique`.
 pub fn zip_extract(zip_path: &Path, dest_dir: &Path) -> io::Result<ZipExtractResult> {
     if is_cloud_only(zip_path) {
         return Err(io::Error::other(
@@ -208,9 +240,6 @@ pub fn zip_extract(zip_path: &Path, dest_dir: &Path) -> io::Result<ZipExtractRes
         ));
     }
     let start = Instant::now();
-    fs::create_dir_all(dest_dir)?;
-    let dest_canon = dest_dir.canonicalize()?;
-
     let file = File::open(zip_path)?;
     let mut archive = ZipArchive::new(file)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("ZIP inválido: {e}")))?;
@@ -228,6 +257,8 @@ pub fn zip_extract(zip_path: &Path, dest_dir: &Path) -> io::Result<ZipExtractRes
         validated.push((i, rel, is_dir));
     }
 
+    fs::create_dir_all(dest_dir)?;
+    let dest_canon = dest_dir.canonicalize()?;
     let mut extracted_files = 0usize;
     let mut extracted_bytes = 0u64;
 
@@ -235,29 +266,35 @@ pub fn zip_extract(zip_path: &Path, dest_dir: &Path) -> io::Result<ZipExtractRes
         if rel.as_os_str().is_empty() {
             continue;
         }
-        let target = dest_canon.join(&rel);
-        if !target.starts_with(&dest_canon) {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Destino fuera de la carpeta de extracción (zip-slip).",
-            ));
+        let mut dir = dest_canon.clone();
+        let dirs = if is_dir {
+            rel.as_path()
+        } else {
+            rel.parent().unwrap_or(Path::new(""))
+        };
+        for part in dirs.components() {
+            dir.push(part);
+            // Inspeccionar cada nivel antes de crear hijos en una carpeta ya existente.
+            match fs::symlink_metadata(&dir) {
+                Ok(m) if m.is_symlink() || !m.is_dir() => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        format!("La ruta no es una carpeta normal: «{}».", dir.display()),
+                    ));
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => fs::create_dir(&dir)?,
+                Err(e) => return Err(e),
+            }
         }
-
         if is_dir {
-            fs::create_dir_all(&target)?;
             continue;
         }
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let final_target = if target.exists() {
-            unique_path(&target)?
-        } else {
-            target
-        };
         let mut entry = archive.by_index(idx).map_err(io::Error::other)?;
-        let mut out_file = File::create(&final_target)?;
-        extracted_bytes += io::copy(&mut entry, &mut out_file)?;
+        let mut tmp = NamedTempFile::new_in(&dir)?;
+        extracted_bytes += io::copy(&mut entry, &mut tmp)?;
+        tmp.flush()?;
+        persist_unique(tmp, &dest_canon.join(&rel))?;
         extracted_files += 1;
     }
 
@@ -305,6 +342,42 @@ mod tests {
         let ex2 = zip_extract(&archive_path, &dest).unwrap();
         assert_eq!(ex2.files, 3);
         assert!(dest.join("suelto (1).txt").exists());
+    }
+
+    #[test]
+    fn zip_in_source_folder_excludes_temporary_and_preserves_existing_output() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("entrada");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("nota.txt"), b"nota").unwrap();
+        let out = src.join("datos.zip");
+        fs::write(&out, b"previo").unwrap();
+        let created = zip_create(&[src.clone()], &out).unwrap();
+        assert_eq!(fs::read(out).unwrap(), b"previo");
+        assert_eq!(created.output, src.join("datos (1).zip"));
+        assert_eq!((created.files, created.input_bytes), (1, 4));
+        let mut z = ZipArchive::new(File::open(created.output).unwrap()).unwrap();
+        assert_eq!(z.len(), 2);
+        assert!(z.by_name("entrada/nota.txt").is_ok());
+    }
+
+    #[test]
+    fn zip_keeps_both_files_with_same_name_and_rejects_invalid_windows_names() {
+        let d = tempfile::tempdir().unwrap();
+        let a = d.path().join("a/nota.txt");
+        let b = d.path().join("b/nota.txt");
+        for (f, text) in [(&a, "uno"), (&b, "dos")] {
+            fs::create_dir(f.parent().unwrap()).unwrap();
+            fs::write(f, text).unwrap();
+        }
+        let path = d.path().join("salida.zip");
+        zip_create(&[a, b], &path).unwrap();
+        zip_extract(&path, d.path()).unwrap();
+        assert_eq!(fs::read(d.path().join("nota.txt")).unwrap(), b"uno");
+        assert_eq!(fs::read(d.path().join("nota (1).txt")).unwrap(), b"dos");
+        for name in ["aux.txt", "a/b.", "a/b ", "nota:datos"] {
+            assert!(sanitize_zip_entry_path(name).is_err());
+        }
     }
 
     #[test]

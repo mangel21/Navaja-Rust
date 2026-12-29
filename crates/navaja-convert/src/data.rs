@@ -1,5 +1,5 @@
 use calamine::{Reader, open_workbook_auto};
-use navaja_core::{ext_of, unique_path};
+use navaja_core::{BatchOutputs, ext_of, persist_unique};
 use navaja_fs::is_cloud_only;
 use rust_xlsxwriter::{Format, Workbook, XlsxError};
 use serde::Serialize;
@@ -57,7 +57,6 @@ pub(crate) fn resolve_output_path(
     input: &Path,
     target_ext: &str,
     output: Option<&Path>,
-    overwrite: bool,
 ) -> io::Result<PathBuf> {
     let raw_target = match output {
         Some(out) if out.is_dir() => {
@@ -87,44 +86,109 @@ pub(crate) fn resolve_output_path(
         fs::create_dir_all(parent)?;
     }
 
-    let same_file = input
-        .canonicalize()
-        .ok()
-        .is_some_and(|ic| raw_target.canonicalize().ok().is_some_and(|oc| ic == oc));
+    Ok(raw_target)
+}
 
-    if overwrite && !same_file {
-        Ok(raw_target)
-    } else if raw_target.exists() {
-        let reserved = unique_path(&raw_target)?;
-        let _ = fs::remove_file(&reserved);
-        Ok(reserved)
-    } else {
-        Ok(raw_target)
+/// El lote protege todos los originales y los resultados ya escritos. Si una entrada
+/// no está disponible, conservamos el resto del trabajo, sin reemplazar archivos.
+pub struct TextBatch {
+    replacements: Option<BatchOutputs>,
+}
+
+impl TextBatch {
+    pub fn new(inputs: &[PathBuf], overwrite: bool) -> Self {
+        let replacements = if overwrite && !inputs.iter().any(|p| is_cloud_only(p)) {
+            BatchOutputs::new(inputs).ok()
+        } else {
+            None
+        };
+        Self { replacements }
+    }
+
+    pub(crate) fn write_atomic(
+        &mut self,
+        path: &Path,
+        write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+    ) -> io::Result<(PathBuf, u64)> {
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut tmp = NamedTempFile::new_in(parent)?;
+        write(tmp.as_file_mut())?;
+        tmp.as_file_mut().flush()?;
+        let size = tmp.as_file().metadata()?.len();
+        let saved = if let Some(outputs) = &mut self.replacements {
+            let slot = outputs.reserve(path, true)?;
+            tmp.persist(slot.path()).map_err(|e| e.error)?;
+            slot.commit()
+        } else {
+            persist_unique(tmp, path)?
+        };
+        Ok((saved, size))
     }
 }
 
-pub(crate) fn write_string_atomic(path: &Path, content: &str) -> io::Result<u64> {
-    write_atomic(path, |file| file.write_all(content.as_bytes()))
+/// Leer texto de Excel sin sustituir silenciosamente pares UTF-16 dañados.
+pub(crate) fn read_text(path: &Path) -> io::Result<String> {
+    decode_text(path, fs::read(path)?)
 }
 
-fn write_atomic(
-    path: &Path,
-    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
-) -> io::Result<u64> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)?;
+fn decode_text(path: &Path, raw: Vec<u8>) -> io::Result<String> {
+    use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
+    if let Some((encoding, skip)) = Encoding::for_bom(&raw) {
+        let text = encoding
+            .decode_without_bom_handling_and_without_replacement(&raw[skip..])
+            .filter(|s| !s.contains('\0'))
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "Texto {} incompleto, dañado o con caracteres nulos.",
+                        encoding.name()
+                    ),
+                )
+            })?;
+        return Ok(text.into_owned());
     }
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let mut tmp = NamedTempFile::new_in(parent)?;
-    write(tmp.as_file_mut())?;
-    tmp.as_file_mut().flush()?;
-    tmp.persist(path).map_err(|e| e.error)?;
-    Ok(fs::metadata(path)?.len())
+    match String::from_utf8(raw) {
+        Ok(s) => Ok(s),
+        Err(e) if matches!(ext_of(path).as_str(), "csv" | "tsv") => Ok(WINDOWS_1252
+            .decode_without_bom_handling(e.as_bytes())
+            .0
+            .into_owned()),
+        Err(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "Texto {} no válido. Usa UTF-8 o UTF-16 con BOM.",
+                UTF_8.name()
+            ),
+        )),
+    }
+}
+
+/// Una vista previa puede terminar a mitad de carácter. Nunca cargar el resto del
+/// archivo para completar el fragmento ni tratar un corte de UTF-8 como Windows-1252.
+pub fn decode_preview(path: &Path, mut raw: Vec<u8>, truncated: bool) -> Option<String> {
+    if truncated {
+        if raw.starts_with(&[0xff, 0xfe]) || raw.starts_with(&[0xfe, 0xff]) {
+            raw.truncate(raw.len() & !1);
+            let pair = [raw[raw.len() - 2], raw[raw.len() - 1]];
+            let unit = if raw[0] == 0xff {
+                u16::from_le_bytes(pair)
+            } else {
+                u16::from_be_bytes(pair)
+            };
+            if (0xd800..=0xdbff).contains(&unit) {
+                raw.truncate(raw.len() - 2);
+            }
+        } else if let Err(e) = std::str::from_utf8(&raw)
+            && e.error_len().is_none()
+        {
+            raw.truncate(e.valid_up_to());
+        }
+    }
+    decode_text(path, raw).ok().filter(|s| !s.contains('\0'))
 }
 
 /// Autodetecta el delimitador tabular entre `,`, `;` y `\t` ignorando texto entrecomillado.
@@ -352,6 +416,40 @@ pub fn parse_json_table(text: &str) -> io::Result<TableData> {
     let val: Value = serde_json::from_str(clean)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("JSON inválido: {e}")))?;
 
+    json_table(val)
+}
+
+fn parse_jsonl_table(text: &str) -> io::Result<TableData> {
+    let mut rows = Vec::new();
+    for (n, line) in strip_bom(text).lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let row: Value = serde_json::from_str(line).map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("JSONL no válido en la línea {}: {e}", n + 1),
+            )
+        })?;
+        if !row.is_object() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Se esperaba un objeto JSON en la línea {}.", n + 1),
+            ));
+        }
+        rows.push(row);
+    }
+    let table = json_table(Value::Array(rows))?;
+    if table.headers.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "El JSONL no tiene campos.",
+        ));
+    }
+    Ok(table)
+}
+
+fn json_table(val: Value) -> io::Result<TableData> {
     match val {
         Value::Array(items) => {
             if items.is_empty() {
@@ -423,15 +521,36 @@ pub fn write_json_table(table: &TableData) -> String {
     if table.rows.is_empty() {
         return "[]\n".to_owned();
     }
+    // Las claves JSON repetidas ocultarían columnas al leer el resultado.
+    let mut seen = HashSet::new();
+    let mut suffixes = std::collections::HashMap::new();
+    let keys: Vec<String> = table
+        .headers
+        .iter()
+        .enumerate()
+        .map(|(i, h)| {
+            let base = if h.is_empty() {
+                format!("col_{}", i + 1)
+            } else {
+                h.clone()
+            };
+            let mut name = base.clone();
+            let suffix = suffixes.entry(base.clone()).or_insert(2usize);
+            while !seen.insert(name.clone()) {
+                name = format!("{base}_{suffix}");
+                *suffix += 1;
+            }
+            serde_json::to_string(&name).expect("serializar texto no falla")
+        })
+        .collect();
     let mut out = String::from("[\n");
     for (r_idx, row) in table.rows.iter().enumerate() {
         out.push_str("  {\n");
-        for (c_idx, header) in table.headers.iter().enumerate() {
+        for (c_idx, k) in keys.iter().enumerate() {
             let cell = row.get(c_idx).map(String::as_str).unwrap_or("");
-            let k = serde_json::to_string(header).unwrap_or_else(|_| "\"\"".to_owned());
             let v = serde_json::to_string(cell).unwrap_or_else(|_| "\"\"".to_owned());
             out.push_str("    ");
-            out.push_str(&k);
+            out.push_str(k);
             out.push_str(": ");
             out.push_str(&v);
             if c_idx + 1 < table.headers.len() {
@@ -766,13 +885,26 @@ pub fn read_table(path: &Path) -> io::Result<(TableData, Option<char>)> {
     if matches!(ext.as_str(), "xlsx" | "xls" | "ods") {
         return Ok((read_spreadsheet(path)?, None));
     }
-    let raw = fs::read_to_string(path)?;
+    let raw = read_text(path)?;
     match ext.as_str() {
-        "json" | "jsonl" => Ok((parse_json_table(&raw)?, None)),
+        "json" => Ok((parse_json_table(&raw)?, None)),
+        "jsonl" => Ok((parse_jsonl_table(&raw)?, None)),
         "tsv" => Ok((parse_delimited(&raw, '\t'), Some('\t'))),
         "md" | "markdown" => Ok((parse_markdown_table(&raw)?, None)),
         "html" | "htm" => Ok((parse_html_table(&raw)?, None)),
         _ => {
+            // Las exportaciones de Excel pueden indicar el separador en la primera línea.
+            if let Some((line, rest)) = raw.split_once(['\r', '\n'])
+                && line.len() == 5
+                && line.as_bytes()[..4].eq_ignore_ascii_case(b"sep=")
+                && matches!(line.as_bytes()[4], b',' | b';' | b'\t' | b'|')
+            {
+                let delim = line.as_bytes()[4] as char;
+                return Ok((
+                    parse_delimited(rest.trim_start_matches('\n'), delim),
+                    Some(delim),
+                ));
+            }
             let delim = detect_delimiter(&raw);
             Ok((parse_delimited(&raw, delim), Some(delim)))
         }
@@ -797,65 +929,170 @@ pub fn convert_data_file(
     output: Option<&Path>,
     overwrite: bool,
 ) -> io::Result<ConvertFileResult> {
-    ensure_local(input)?;
-    let start = Instant::now();
-    let target = target_fmt
-        .trim()
-        .trim_start_matches('.')
-        .to_ascii_lowercase();
-    let norm_target = match target.as_str() {
-        "csv" => "csv",
-        "json" => "json",
-        "tsv" => "tsv",
-        "md" | "markdown" => "md",
-        "html" | "htm" => "html",
-        "xlsx" => "xlsx",
-        other => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!(
-                    "Formato tabular no soportado «{other}». Usa: csv, json, tsv, md, html o xlsx."
-                ),
-            ));
-        }
-    };
+    TextBatch::new(&[input.to_path_buf()], overwrite).convert_data(input, target_fmt, output)
+}
 
-    let input_bytes = fs::metadata(input)?.len();
-    let (table, _) = read_table(input)?;
-    let title = input
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "Tabla".to_owned());
-
-    let out_path = resolve_output_path(input, norm_target, output, overwrite)?;
-    let output_bytes = if norm_target == "xlsx" {
-        write_atomic(&out_path, |file| {
-            write_xlsx(file, &table).map_err(io::Error::other)
-        })?
-    } else {
-        let serialized = match norm_target {
-            "csv" => write_delimited(&table, ','),
-            "tsv" => write_delimited(&table, '\t'),
-            "json" => write_json_table(&table),
-            "md" => write_markdown_table(&table),
-            "html" => write_html_table(&table, &title),
-            _ => unreachable!(),
+impl TextBatch {
+    pub fn convert_data(
+        &mut self,
+        input: &Path,
+        target_fmt: &str,
+        output: Option<&Path>,
+    ) -> io::Result<ConvertFileResult> {
+        ensure_local(input)?;
+        let start = Instant::now();
+        let target = target_fmt
+            .trim()
+            .trim_start_matches('.')
+            .to_ascii_lowercase();
+        let norm_target = match target.as_str() {
+            "csv" => "csv",
+            "json" => "json",
+            "tsv" => "tsv",
+            "md" | "markdown" => "md",
+            "html" | "htm" => "html",
+            "xlsx" => "xlsx",
+            other => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "Formato tabular no soportado «{other}». Usa: csv, json, tsv, md, html o xlsx."
+                    ),
+                ));
+            }
         };
-        write_string_atomic(&out_path, &serialized)?
-    };
-    Ok(ConvertFileResult {
-        input: input.to_path_buf(),
-        output: out_path,
-        input_bytes,
-        output_bytes,
-        target: norm_target.to_owned(),
-        elapsed_ms: start.elapsed().as_millis() as u64,
-    })
+
+        let input_bytes = fs::metadata(input)?.len();
+        let (table, _) = read_table(input)?;
+        let title = input
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Tabla".to_owned());
+
+        let path = resolve_output_path(input, norm_target, output)?;
+        let (out_path, output_bytes) = if norm_target == "xlsx" {
+            self.write_atomic(&path, |file| {
+                write_xlsx(file, &table).map_err(io::Error::other)
+            })?
+        } else {
+            let serialized = match norm_target {
+                "csv" => write_delimited(&table, ','),
+                "tsv" => write_delimited(&table, '\t'),
+                "json" => write_json_table(&table),
+                "md" => write_markdown_table(&table),
+                "html" => write_html_table(&table, &title),
+                _ => unreachable!(),
+            };
+            self.write_atomic(&path, |f| f.write_all(serialized.as_bytes()))?
+        };
+        Ok(ConvertFileResult {
+            input: input.to_path_buf(),
+            output: out_path,
+            input_bytes,
+            output_bytes,
+            target: norm_target.to_owned(),
+            elapsed_ms: start.elapsed().as_millis() as u64,
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jsonl_column_order_and_physical_line_numbers() {
+        let table =
+            parse_jsonl_table("{\"id\":\"007\"}\r\n\n{\"id\":2,\"valor\":\"ñ\"}\n").unwrap();
+        assert_eq!(table.headers, ["id", "valor"]);
+        assert_eq!(table.rows[0], ["007", ""]);
+        assert_eq!(table.rows[1], ["2", "ñ"]);
+        assert!(
+            parse_jsonl_table("{}\n\n[1]")
+                .unwrap_err()
+                .to_string()
+                .contains("línea 3")
+        );
+        assert!(
+            parse_jsonl_table("{}\n{")
+                .unwrap_err()
+                .to_string()
+                .contains("línea 2")
+        );
+    }
+
+    #[test]
+    fn previews_stop_at_character_boundaries() {
+        let p = Path::new("tabla.csv");
+        assert_eq!(
+            decode_preview(p, vec![b'a', 0xc3], true).as_deref(),
+            Some("a")
+        );
+        assert_eq!(
+            decode_preview(p, vec![255, 254, 241, 0, 0x3d, 0xd8], true).as_deref(),
+            Some("ñ")
+        );
+        assert_eq!(decode_preview(p, vec![0, 1, 2], false), None);
+    }
+
+    #[test]
+    fn excel_encodings_separator_and_duplicate_columns() {
+        let d = tempfile::tempdir().unwrap();
+        let csv = d.path().join("datos.csv");
+        let text = "sep=;\r\nAño;Coste;Coste;Coste_2\r\n2026;5 €;6 €;🚀\r\n";
+        for le in [false, true] {
+            let bytes: Vec<_> = "\u{feff}"
+                .encode_utf16()
+                .chain(text.encode_utf16())
+                .flat_map(|u| if le { u.to_le_bytes() } else { u.to_be_bytes() })
+                .collect();
+            fs::write(&csv, bytes).unwrap();
+            let (table, sep) = read_table(&csv).unwrap();
+            assert_eq!(sep, Some(';'));
+            let result: Value = serde_json::from_str(&write_json_table(&table)).unwrap();
+            assert_eq!(
+                result[0],
+                serde_json::json!({"Año":"2026","Coste":"5 €","Coste_2":"6 €","Coste_2_2":"🚀"})
+            );
+        }
+        fs::write(&csv, b"A\xf1o;Precio\r\n2026;5 \x80").unwrap();
+        let preview = describe_table(&csv).unwrap();
+        assert_eq!(preview.headers, ["Año", "Precio"]);
+        assert_eq!(preview.preview[0][1], "5 €");
+        for bad in [
+            &[255u8, 254, 65][..],
+            &[254, 255, 216, 0],
+            &[239, 187, 191, 255],
+        ] {
+            fs::write(&csv, bad).unwrap();
+            assert!(convert_data_file(&csv, "json", None, false).is_err());
+            assert!(!csv.with_extension("json").exists());
+        }
+    }
+
+    #[test]
+    fn text_batch_protects_later_input_and_previous_results() {
+        let d = tempfile::tempdir().unwrap();
+        let a = d.path().join("a.csv");
+        let b = d.path().join("a.json");
+        fs::write(&a, "k\nuno\n").unwrap();
+        fs::write(&b, r#"[{"k":"dos"}]"#).unwrap();
+        let mut batch = TextBatch::new(&[a.clone(), b.clone()], true);
+        let one = batch.convert_data(&a, "json", None).unwrap();
+        let two = batch.convert_data(&b, "json", None).unwrap();
+        assert_eq!(one.output, d.path().join("a (1).json"));
+        assert_eq!(two.output, d.path().join("a (2).json"));
+        assert_eq!(read_table(&one.output).unwrap().0.rows[0][0], "uno");
+        assert_eq!(read_table(&two.output).unwrap().0.rows[0][0], "dos");
+        assert_eq!(fs::read_to_string(&b).unwrap(), r#"[{"k":"dos"}]"#);
+        let dest = d.path().join("previo.json");
+        fs::write(&dest, "previo").unwrap();
+        let first = batch.convert_data(&a, "json", Some(&dest)).unwrap();
+        let second = batch.convert_data(&b, "json", Some(&dest)).unwrap();
+        assert_eq!(first.output, dest);
+        assert_ne!(first.output, second.output);
+        assert_eq!(read_table(&dest).unwrap().0.rows[0][0], "uno");
+    }
 
     #[test]
     fn csv_xlsx_json_csv_preserves_text_and_column_order() {

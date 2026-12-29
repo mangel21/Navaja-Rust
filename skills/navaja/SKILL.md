@@ -52,6 +52,10 @@ navaja --json shrink "demo.mp4" --mb 8 --format webm
 # Audio conversion or audio extraction from video (mp3, m4a, wav, flac, ogg, opus; requires ffmpeg)
 navaja --json audio "entrevista.mp4" --to mp3 --bitrate 192 --output "C:\Salida"
 
+# JSONL input expects one object per nonempty line. Excel CSV accepts UTF-16 BOM and sep=;.
+navaja --json data "medidas.jsonl" --to xlsx
+# Read the actual output path from the response. PDF and ZIP number occupied names.
+
 # Pure-Rust tabular data (CSV ⇄ JSON ⇄ TSV ⇄ Markdown ⇄ HTML ⇄ XLSX/ODS), Markdown/HTML & ZIP
 navaja --json data "informe.xlsx" --to json --output "informe.json"
 navaja --json data "ventas.csv" --to xlsx --output "ventas.xlsx"

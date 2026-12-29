@@ -1383,7 +1383,13 @@ pub fn rename_entry(path: &Path, new_name: &str) -> io::Result<PathBuf> {
             format!("Ya existe «{clean}» en esta carpeta."),
         ));
     }
-    fs::rename(path, &target)?;
+    if path != target {
+        if same_case_insensitive {
+            explorer::execute_rename_pairs(&[(path.to_owned(), target.clone())], true)?;
+        } else {
+            agent::rename_new(path, &target)?;
+        }
+    }
     Ok(target)
 }
 

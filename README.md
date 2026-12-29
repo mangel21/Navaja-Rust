@@ -4,16 +4,27 @@ Reescritura nativa en **Rust** (`x86_64-pc-windows-msvc`) de **Navaja**: explora
 
 Consulta [ARCHITECTURE.md](ARCHITECTURE.md) para el diseño completo, [CHANGELOG.md](CHANGELOG.md) para el historial por versión y [`skills/navaja/SKILL.md`](skills/navaja/SKILL.md) para la skill lista para agentes.
 
+## Cambios locales posteriores a 1.1.0
+
+- **Candado de carpeta** junto a la ruta. Al cerrarlo se guardan la columna, el sentido y «Carpetas primero». Los cambios posteriores se guardan solos. Al abrirlo recuperas el orden general. Las subcarpetas tienen su propio ajuste. Si renombras o mueves una carpeta desde Navaja, sus vistas fijadas la acompañan, también al deshacer. Windows y otras aplicaciones pueden cambiar la ruta fuera de Navaja. En ese caso hay que volver a fijarla.
+- **Archivos** conserva el foco, la selección visible y la posición al actualizar. Escribe parte de un nombre para saltar a él. El filtro ignora tildes. El botón central abre carpetas en otra pestaña y cierra pestañas.
+- **Mover dentro de Navaja** con `Ctrl+X` y `Ctrl+V`. Si ya existe el nombre se numera la copia. Si se interrumpe el movimiento, quedan cortados los pendientes y `Ctrl+Z` devuelve lo ya movido. `Ctrl+Mayús+C` copia las rutas como texto.
+- **Convertir** admite lotes mixtos. `Ctrl+Intro` procesa lo pendiente del modo activo. «Reintentar» repite solo los fallos. «Parar» se atiende entre vídeos, audios sin sobrescritura y extracciones ZIP. El doble clic abre el resultado. Se recuerdan formatos y calidad, mientras que carpeta y sobrescritura se eligen en cada sesión.
+- **Tablas** lee CSV y TSV de Excel en UTF-8, Windows-1252 y UTF-16 con BOM. En CSV reconoce la primera línea `sep=;` y sus variantes con coma, tabulador y barra vertical. Admite JSONL de entrada con un objeto por línea. Si dos columnas se llaman igual, la salida JSON añade sufijos como `_2`.
+- **PDF y ZIP** numeran las salidas ocupadas, incluso si escribes el nombre explícitamente. Al crear un ZIP en la carpeta de origen se excluyen el temporal y el destino anterior. Si comprimes archivos del mismo nombre desde carpetas distintas se conservan ambos.
+- **Portabilidad Windows:** el ZIP portable incluye `vcruntime140.dll` junto a los ejecutables, el CI audita las importaciones PE con `scripts/audit-imports.ps1` y los manifiestos de Winget/Scoop incluyen el `SHA256` verificado.
+
 ## Empezar a usar en 1 minuto (sin instalar Python, Node ni programas externos)
 
 1. **Opción más rápida (portable):** descarga `Navaja-Rust-win64-portable.zip` desde [Releases](https://github.com/mangel21/Navaja-Rust/releases), descomprímelo donde quieras y abre `navaja-desktop.exe`.
 2. **Instalar en tu cuenta de Windows (sin permisos de administrador ni `pwsh`):**
-   - Doble clic en `scripts\instalar.cmd`, o desde consola normal:
+   - En el ZIP, abre `instalar.cmd` con doble clic. Desde el repositorio puedes ejecutar lo siguiente en una consola normal.
      ```powershell
      scripts\instalar.cmd -Escritorio -MenuContextual -InicioRapido
      ```
    - Funciona con el **Windows PowerShell 5.1** de serie (y con PowerShell 7). Instala `navaja.exe` y `navaja-desktop.exe` en `%LOCALAPPDATA%\Programs\Navaja-Rust`, añade la CLI al `PATH` del usuario, crea accesos directos, registra «Abrir con Navaja (Rust)» en el menú contextual y opcionalmente activa `--precargar` en bandeja. También puedes activar o quitar esa integración desde la vista **Sistema** de la propia app.
    - Usa `-SoloCarpeta -Destino <ruta>` para una copia portátil, `-Idioma en` para inglés, o `-Desinstalar` para retirarlo limpiamente.
+   - Si la aplicación o la CLI siguen trabajando en esa carpeta, el instalador sale con un aviso. Cierra Navaja y vuelve a ejecutarlo. Para salir del modo residente, usa el icono de la bandeja.
    - Manifiestos preparados para **Winget** (`packaging/winget/`) y **Scoop** (`packaging/scoop/navaja.json`).
 
 ### Qué funciona 100 % sin dependencias externas (solo Windows 10/11)
@@ -130,7 +141,9 @@ cargo test --workspace --lib --bins --tests
 cargo build --release --workspace
 ```
 
-**59/59 pruebas en verde** (0 fallos), `--smoke` de escritorio en verde (`"ok": true`, v1.0.0, `navaja.exe` **7,79 MiB** y `navaja-desktop.exe` **19,10 MiB** con `lto = "fat"`), **suite completa de regresiones gráficas v1.0 en verde** (`scripts/test_v04_regressions.py`) y **pruebas pesadas v1.0 en verde** (PDF 100 páginas extraer en **41,0 ms**, CSV 50.000 filas → JSON en **109,9 ms**, ZIP 100 archivos roundtrip + rechazo *zip-slip*).
+Para probar la interfaz en Windows, instala `playwright`, `websockets` y `Pillow` en Python. `python scripts/test_ui_diario.py` usa Edge sin ventana con respuestas simuladas. El mismo entorno permite comprobar las vistas fijadas con `python scripts/test_ui_candado.py`. `python scripts/test_escritorio_diario.py` prueba el ejecutable compilado en un perfil temporal, incluido deshacer entre ventanas y reiniciar la aplicación. `python scripts/test_v04_regressions.py --rust-only` comprueba además el arranque, la bandeja y los visores con FFmpeg disponible.
+
+**Referencia histórica de v1.0.0** · **59/59 pruebas en verde** (0 fallos), `--smoke` de escritorio en verde (`"ok": true`, v1.0.0, `navaja.exe` **7,79 MiB** y `navaja-desktop.exe` **19,10 MiB** con `lto = "fat"`), **suite completa de regresiones gráficas v1.0 en verde** (`scripts/test_v04_regressions.py`) y **pruebas pesadas v1.0 en verde** (PDF 100 páginas extraer en **41,0 ms**, CSV 50.000 filas → JSON en **109,9 ms**, ZIP 100 archivos roundtrip + rechazo *zip-slip*).
 
 ## Uso de la CLI (`navaja.exe`)
 
@@ -145,6 +158,9 @@ cargo build --release --workspace
 .\target\release\navaja.exe --json mover "a.pdf" "b.pdf" -d "C:\Archivo" --simular
 .\target\release\navaja.exe --json renombrar "borrador.pdf" "final.pdf" --simular
 .\target\release\navaja.exe --json papelera "viejo.zip" --simular
+
+# Un objeto por línea. Las claves nuevas se añaden como columnas.
+.\target\release\navaja.exe datos "medidas.jsonl" -a xlsx
 
 # Conversión multimedia y PDF nativos
 .\target\release\navaja.exe convertir "C:\Fotos\*.png" -a jpg -o C:\Salida --calidad 85

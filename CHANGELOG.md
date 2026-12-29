@@ -2,6 +2,18 @@
 
 Todos los hitos verificados del repositorio **`mangel21/Navaja-Rust`** (Windows x86-64, compilación pura con Cargo sin Python, Node ni DLLs externas).
 
+## Sin publicar
+
+- El instalador comprueba si la aplicación o la CLI de destino siguen en uso antes de actualizar o desinstalar. Los trabajos en curso siguen abiertos. Si Rust y Blood comparten carpeta, la desinstalación conserva la DLL compartida hasta retirar la última versión y respeta las copias ajenas.
+- El explorador vuelve a abrir con doble clic, mantiene el archivo activo al ordenar y descarta las respuestas tardías de carpetas anteriores. Se puede cortar, mover y deshacer incluso un movimiento parcial.
+- Un candado junto a la ruta fija la vista de una carpeta. Con él cerrado, la carpeta conserva su último orden, el sentido y «Carpetas primero», también al reiniciar, renombrarla, moverla o deshacerlo desde Navaja. Las demás comparten la última vista general, que ahora también se guarda. El motor comunica qué rutas ha restaurado al deshacer, incluso si se hace desde otra ventana. La flecha de «Tamaño» y «Modificado» señala el sentido real.
+- La cola separa los formatos compatibles, los resultados y los fallos. El botón de reintento conserva los aciertos. El editor PDF mantiene la selección al reordenar y señala los PDF dañados por separado.
+- Las tablas admiten JSONL, CSV de Excel con separador explícito, Windows-1252 y UTF-16 con BOM. Las claves repetidas conservan todas las columnas al exportar JSON.
+- Las salidas PDF, PNG de páginas y ZIP usan nombres libres. El lote de tablas y documentos protege todos sus originales. La CLI simula también las colisiones internas de un movimiento.
+- Un renombrado por lotes respeta los archivos creados por otra aplicación entre la vista previa y la ejecución.
+- Se añaden pruebas de escritorio con el motor real y con respuestas simuladas.
+- El paquete portable de CI empaqueta `vcruntime140.dll` junto a los ejecutables, audita la tabla PE de importaciones (`scripts/audit-imports.ps1`), el instalador copia/limpia esa DLL si está presente y los manifiestos de Winget/Scoop incluyen el `SHA256` verificado.
+
 ## v1.1.0 — Compatibilidad cotidiana, edición mínima, CLI 10/10 para agentes y cero fricción
 - **Compatibilidad esencial de archivos:**
   - **HEIC / HEIF / AVIF** en `navaja-image` vía **Windows Imaging Component (WIC)** nativo (0 DLLs externas, con aviso claro si falta la extensión de sistema) + servicio PNG cacheado en `navaja-media` para el visor.

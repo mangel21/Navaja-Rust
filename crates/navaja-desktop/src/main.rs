@@ -2,9 +2,9 @@
 
 use navaja_convert::{
     DATA_TARGETS, DOC_TARGETS, TableSummary, ZipCreateResult, ZipExtractResult, convert_data_file,
-    convert_doc_file, describe_table, zip_create, zip_extract,
+    TextBatch, describe_table, zip_create, zip_extract,
 };
-use navaja_core::{Kind, ext_of, human_size, kind_of, unique_path};
+use navaja_core::{Kind, ext_of, human_size, kind_of, persist_unique};
 use navaja_fs::{
     BatchRenamePlan, BatchRenameResult, DriveInfo, DuplicateFilesResult, Entry, F_CLOUD, F_DIR,
     MoveStep, QuickPlace, Sort, UndoAction, UndoOutcome, UndoStack, create_folder, is_cloud_only,
@@ -505,11 +505,8 @@ fn read_text_snippet(path: &Path, max_bytes: usize) -> Option<(String, bool)> {
     let mut buf = vec![0u8; max_bytes + 1];
     let n = file.read(&mut buf).ok()?;
     let truncated = n > max_bytes;
-    let slice = &buf[..n.min(max_bytes)];
-    if slice.contains(&0) {
-        return None;
-    }
-    let text = String::from_utf8_lossy(slice).into_owned();
+    buf.truncate(n.min(max_bytes));
+    let text = navaja_convert::data::decode_preview(path, buf, truncated)?;
     Some((text, truncated))
 }
 
@@ -716,7 +713,7 @@ fn cmd_probe_files(paths: Vec<String>) -> Result<Vec<FileProbeItem>, String> {
                 Ok(info) => pdf = Some(info),
                 Err(e) => error = Some(e.to_string()),
             },
-            Some(Kind::Data) if matches!(ext.as_str(), "csv" | "tsv" | "json") => {
+            Some(Kind::Data) if matches!(ext.as_str(), "csv" | "tsv" | "json" | "jsonl") => {
                 match describe_table(&p) {
                     Ok(summary) => table = Some(summary),
                     Err(e) => error = Some(e.to_string()),
@@ -867,7 +864,7 @@ fn cmd_quick_look(
                 }
             }
             _ => {
-                if matches!(ext.as_str(), "csv" | "tsv" | "json")
+                if matches!(ext.as_str(), "csv" | "tsv" | "json" | "jsonl")
                     && let Ok(summary) = describe_table(&p)
                 {
                     table = Some(summary);
@@ -1119,10 +1116,7 @@ fn resolve_pdf_output(
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "documento".to_owned());
-    let candidate = parent.join(format!("{stem}_{suffix}.pdf"));
-    let reserved = unique_path(&candidate).map_err(|e| e.to_string())?;
-    let _ = fs::remove_file(&reserved);
-    Ok(reserved)
+    Ok(parent.join(format!("{stem}_{suffix}.pdf")))
 }
 
 fn cmd_pdf_probe(paths: Vec<String>) -> Result<Vec<PdfInfo>, String> {
@@ -1196,8 +1190,9 @@ fn cmd_convert_data_files(
     let mut items = Vec::with_capacity(paths.len());
     let mut all_ok = true;
 
-    for raw in &paths {
-        let input = PathBuf::from(raw.trim());
+    let inputs: Vec<_> = paths.iter().map(|p| PathBuf::from(p.trim())).collect();
+    let mut batch = TextBatch::new(&inputs, ow);
+    for input in inputs {
         let input_bytes = fs::metadata(&input).map(|m| m.len()).unwrap_or(0);
         let ext = ext_of(&input);
         let is_doc = mode_hint == "doc"
@@ -1209,9 +1204,9 @@ fn cmd_convert_data_files(
                 ));
 
         let res = if is_doc {
-            convert_doc_file(&input, &format, out_dir_path.as_deref(), ow)
+            batch.convert_doc(&input, &format, out_dir_path.as_deref())
         } else {
-            convert_data_file(&input, &format, out_dir_path.as_deref(), ow)
+            batch.convert_data(&input, &format, out_dir_path.as_deref())
         };
 
         match res {
@@ -1271,10 +1266,7 @@ fn cmd_zip_create(paths: Vec<String>, output: Option<String>) -> Result<ZipCreat
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "archivos".to_owned())
         };
-        let candidate = parent.join(format!("{stem}.zip"));
-        let reserved = unique_path(&candidate).map_err(|e| e.to_string())?;
-        let _ = fs::remove_file(&reserved);
-        reserved
+        parent.join(format!("{stem}.zip"))
     };
     zip_create(&inputs, &out_path).map_err(|e| e.to_string())
 }
@@ -1315,18 +1307,18 @@ fn cmd_export_pdf_page_png(
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "pagina".to_owned());
-        let candidate = parent.join(format!("{stem}_p{page}.png"));
-        let reserved = unique_path(&candidate).map_err(|e| e.to_string())?;
-        let _ = fs::remove_file(&reserved);
-        reserved
+        parent.join(format!("{stem}_p{page}.png"))
     };
     if let Some(parent) = out_path.parent()
         && !parent.as_os_str().is_empty()
     {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    fs::write(&out_path, png_bytes).map_err(|e| e.to_string())?;
-    Ok(out_path.to_string_lossy().into_owned())
+    let parent = out_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    tmp.write_all(&png_bytes).map_err(|e| e.to_string())?;
+    let saved = persist_unique(tmp, &out_path).map_err(|e| e.to_string())?;
+    Ok(saved.to_string_lossy().into_owned())
 }
 
 fn cmd_copy_to_clipboard(paths: Vec<String>) -> Result<CopyResponse, String> {
@@ -1922,29 +1914,41 @@ async fn duplicate_files(paths: Vec<String>) -> Result<DuplicateFilesResult, Str
     .map_err(|e| e.to_string())?
 }
 
+#[derive(Serialize)]
+struct MoveReport {
+    steps: Vec<MoveStep>,
+    error: Option<String>,
+}
+
+fn move_selection(paths: Vec<String>, dest: &Path, undo: &Mutex<UndoStack>) -> MoveReport {
+    let mut steps = Vec::with_capacity(paths.len());
+    let mut error = None;
+    for path in paths {
+        match move_entries(&[PathBuf::from(&path)], dest, false, false) {
+            Ok(moved) => steps.extend(moved),
+            Err(e) => {
+                error = Some(format!("«{path}»: {e}"));
+                break;
+            }
+        }
+    }
+    if !steps.is_empty() {
+        let pairs = steps.iter().map(|s| (PathBuf::from(&s.from), PathBuf::from(&s.to))).collect();
+        undo.lock().unwrap().push(UndoAction::Move { pairs });
+    }
+    MoveReport { steps, error }
+}
+
 #[tauri::command]
 async fn move_files(
     paths: Vec<String>,
     dest_dir: String,
-    overwrite: Option<bool>,
     state: tauri::State<'_, AppState>,
-) -> Result<Vec<MoveStep>, String> {
+) -> Result<MoveReport, String> {
     let undo = state.undo_stack.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let bufs: Vec<PathBuf> = paths.into_iter().map(|s| PathBuf::from(s.trim())).collect();
-        let steps = move_entries(&bufs, Path::new(dest_dir.trim()), overwrite.unwrap_or(false), false)
-            .map_err(|e| e.to_string())?;
-        if !steps.is_empty() {
-            let pairs = steps
-                .iter()
-                .map(|s| (PathBuf::from(&s.from), PathBuf::from(&s.to)))
-                .collect();
-            undo.lock().unwrap().push(UndoAction::Move { pairs });
-        }
-        Ok(steps)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || move_selection(paths, Path::new(&dest_dir), &undo))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -2355,13 +2359,7 @@ async fn pdf_sign_cmd(
             .ok_or("Falta el nombre del PDF.")?
             .to_owned();
         name.push(" (firmado).pdf");
-        // reserve usa unique_path y elimina el marcador si falla la firma.
-        let slot = navaja_core::BatchOutputs::new(std::slice::from_ref(&src))
-            .and_then(|mut batch| batch.reserve(&src.with_file_name(name), false))
-            .map_err(|e| e.to_string())?;
-        let result = sign(slot.path())?;
-        slot.commit();
-        Ok(result)
+        sign(&src.with_file_name(name))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -3033,6 +3031,26 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_move_can_be_undone_without_touching_a_collision() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("destino");
+        fs::create_dir(&dest).unwrap();
+        let a = tmp.path().join("a.txt");
+        fs::write(&a, "nuevo").unwrap();
+        fs::write(dest.join("a.txt"), "previo").unwrap();
+        let undo = Mutex::new(UndoStack::new());
+        let paths = ["a.txt","falta.txt"].map(|s| tmp.path().join(s).to_string_lossy().into_owned());
+        let report = move_selection(paths.to_vec(), &dest, &undo);
+        assert!(report.error.is_some());
+        assert_eq!(report.steps.len(), 1);
+        assert!(report.steps[0].collision_renamed);
+        assert_eq!(undo.lock().unwrap().undo_last().unwrap().undone.len(), 1);
+        assert_eq!(fs::read(a).unwrap(), b"nuevo");
+        assert_eq!(fs::read(dest.join("a.txt")).unwrap(), b"previo");
+        assert!(!dest.join("a (1).txt").exists());
+    }
 
     #[test]
     fn transform_defaults_to_input_format_and_rotates_crop() {
