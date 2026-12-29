@@ -2,7 +2,36 @@
 
 Reescritura nativa en **Rust** (`x86_64-pc-windows-msvc`) de **Navaja**: explorador Win32 ultrarrápido, motor de imagen SIMD, motor PDF nativo, motor de vídeo con GPU/presets y portapapeles `CF_HDROP`, **CLI orientada a agentes de IA** (`--json`, `--simular`, seguridad OneDrive `F_CLOUD`) y aplicación de escritorio **Tauri v2** (compilación pura con Cargo sin Node ni npm).
 
-Consulta [ARCHITECTURE.md](ARCHITECTURE.md) para el diseño completo y [`skills/navaja/SKILL.md`](skills/navaja/SKILL.md) para la skill lista para agentes.
+Consulta [ARCHITECTURE.md](ARCHITECTURE.md) para el diseño completo, [CHANGELOG.md](CHANGELOG.md) para el historial por versión y [`skills/navaja/SKILL.md`](skills/navaja/SKILL.md) para la skill lista para agentes.
+
+## Empezar a usar en 1 minuto (sin instalar Python, Node ni programas externos)
+
+1. **Opción más rápida (portable):** descarga `Navaja-Rust-win64-portable.zip` desde [Releases](https://github.com/mangel21/Navaja-Rust/releases), descomprímelo donde quieras y abre `navaja-desktop.exe`.
+2. **Instalar en tu cuenta de Windows (sin permisos de administrador):**
+   ```powershell
+   pwsh -File scripts\instalar.ps1 -Escritorio -MenuContextual -InicioRapido
+   ```
+   - Instala `navaja.exe` y `navaja-desktop.exe` en `%LOCALAPPDATA%\Programs\Navaja-Rust`, añade la CLI al `PATH` del usuario, crea accesos directos, registra «Abrir con Navaja (Rust)» en el menú contextual y (opcionalmente) activa `--precargar` en bandeja.
+   - Usa `-SoloCarpeta -Destino <ruta>` para una copia portátil sin tocar el `PATH` ni el Menú Inicio, o `-Desinstalar` para retirarlo limpiamente.
+
+### Qué funciona 100 % sin dependencias externas (solo Windows 10/11)
+
+| Función | Navaja-Rust v1.0 |
+|---|---|
+| Explorador Win32 `FindFirstFileExW`, pestañas, búsqueda paralela, `Ctrl+P`, `F1`, `F2` lote atómico, `Ctrl+Z`, arrastre `DoDragDrop`, iconos reales `.exe`/`.lnk` | 100 % nativo |
+| Visor de fotos nivel Zeiger (EXIF, zoom 128×/rejilla, cuentagotas `#RRGGBB`, vecinos sin descargar OneDrive `CLOUD_ONLY`, Papelera) | 100 % nativo |
+| Reproductor de audio estilo Untitled (MP3/WAV/M4A/AAC/FLAC/OGG, vinilo, forma de onda real, cola de carpeta, pausa mutua) | 100 % nativo |
+| Reproductor de vídeo H.264 + controles + *seek* + fotograma a fotograma | 100 % nativo (MF + WV2) |
+| Lector y editor de PDF (renderizado de páginas, tema claro/oscuro, zoom, búsqueda `Ctrl+F`, unir/extraer/rotar) | 100 % nativo (`hayro` + `lopdf`) |
+| Conversión de imágenes en lote paralelo | 100 % nativo SIMD (9 formatos) |
+| Conversión de datos y documentos (`CSV ⇄ JSON ⇄ TSV ⇄ Markdown ⇄ HTML`) y `ZIP` (anti *zip-slip*) | 100 % nativo (`navaja-convert`) |
+| CLI para agentes de IA (`mapa`, `duplicados`, `mover --simular`, `papelera`, `datos`, `doc`, `zip`, `--json`) | 100 % nativo |
+| *Opcional (solo si está en `PATH`):* HEVC sin extensión de Microsoft Store y recodificación/compresión de vídeo (`encoger` MP4/WebM/GIF) | Usa `ffmpeg` (NVENC/QSV/AMF/CPU) si está presente |
+
+## Novedades en v1.0.0 (entrega portable cero fricción, CI/Release y compilación compacta)
+
+- **Instalador portable sin administrador (`scripts/instalar.ps1`), CI/Release en GitHub Actions (`.github/workflows/ci-release.yml`), licencia MIT (`LICENSE`), `CHANGELOG.md` y `ARCHITECTURE.md` v1.0.**
+- **Compilación release compacta (`lto = "fat"`, `codegen-units = 1`, `strip = true`)** verificada con pruebas pesadas (PDF 100 páginas, CSV 50.000 filas, ZIP 100 archivos + protección *anti zip-slip*), suite completa de regresiones y benchmarks A/B y B/A.
 
 ## Novedades en v0.9 (Explorador nivel File Pilot, `DoDragDrop`, iconos reales del Shell y ventanas flotantes)
 
@@ -91,7 +120,7 @@ cargo test --workspace --lib --bins --tests
 cargo build --release --workspace
 ```
 
-**59/59 pruebas en verde** (0 fallos), `--smoke` de escritorio en verde (`"ok": true`, v0.9.0) y **suite de regresiones gráficas v0.9 en verde** (`scripts/test_v04_regressions.py`, incluyendo arranque nativo previo a WebView2 con Media Foundation H.264, EXIF 6, visor Zeiger 128×/cuentagotas, audio nativo, lector PDF `hayro`, Explorador File Pilot con `F2`/`Ctrl+Z`/`Ctrl+P`/`F1`/`/shell-icon`/`WS_EX_TOPMOST` en vivo e Inicio rápido autenticado).
+**59/59 pruebas en verde** (0 fallos), `--smoke` de escritorio en verde (`"ok": true`, v1.0.0, `navaja.exe` **7,79 MiB** y `navaja-desktop.exe` **19,10 MiB** con `lto = "fat"`), **suite completa de regresiones gráficas v1.0 en verde** (`scripts/test_v04_regressions.py`) y **pruebas pesadas v1.0 en verde** (PDF 100 páginas extraer en **41,0 ms**, CSV 50.000 filas → JSON en **109,9 ms**, ZIP 100 archivos roundtrip + rechazo *zip-slip*).
 
 ## Uso de la CLI (`navaja.exe`)
 
@@ -129,21 +158,22 @@ Presets incluidos en `navaja encoger` (MB decimales, `1 MB = 1 000 000 B`):
 .\target\release\navaja-desktop.exe --smoke | Out-String
 ```
 
-## Benchmarks medidos v0.6 (Windows 11, CPU en reposo, perfiles independientes, alternancia A/B y B/A)
+## Benchmarks medidos v1.0 (Windows 11, CPU en reposo, perfiles independientes, alternancia A/B y B/A)
 
-Separando los **4 hitos gráficos reales** (mediana y pico máximo) del arranque CLI:
+Separando los **4 hitos gráficos reales** (mediana y pico máximo) del arranque CLI, con ambos binarios v1.0.0 completos (`hayro` PDF, `navaja-convert`, Zeiger, audio nativo, Explorador File Pilot, Shell Win32):
 
-| Escenario (perfil reutilizado, A/B y B/A) | Navaja-Rust v0.6 (Win32+MF+WV2) | Navaja-Blood v0.6 (D3D12+MF) | Navaja Python (ref.) |
+| Escenario (perfil reutilizado, A/B y B/A) | Navaja-Rust v1.0 (`19,10 MiB`) | Navaja-Blood v1.0 (`4,09 MiB`) | Navaja Python (ref.) |
 |---|---:|---:|---:|
-| Proceso creado (`proceso`) | **21,1 ms** (pico 25,4) | **22,6 ms** (pico 27,5) | — |
-| Ventana principal · entrada disponible | **284,9 ms** (pico 310,6) | 570,0 ms (pico 580,5) | 996 ms (lanzador, 862–1.112) |
-| Ventana principal · desde lanzador (`ShellExecuteExW`) | **330,3 ms** (pico 341,5) | 599,2 ms (pico 620,5) | 996 ms (862–1.112) |
-| Ventana principal · todo montado | 1.626,2 ms (pico 1.683,2) | **589,0 ms** (pico 622,9) | 2.640 ms |
-| JPEG 1200×800 · foto visible en frío | **319,8 ms** (pico 347,0) | 571,0 ms (pico 599,7; todo 580,5) | 980 ms (visor 2.440 ms) |
-| JPEG 1200×800 · Inicio rápido (`--precargar`, mismo `HWND`) | 110,6 ms (pico 125,0; ventana 59,2) | **93,0 ms** (pico 108,5; entrega 40,8) | 42,5 ms (ventana 198–252 ms) |
-| Vídeo H.264 720p · primer fotograma real en frío | **330,7 ms** (pico 370,5; relevo 2.031,5) | **654,9 ms** (vivo, pico 678,7) | 2.750 ms (pico 25 s) |
-| Vídeo HEVC `.mov` · primer fotograma real en frío | **464,3 ms** (pico 468,4; relevo 2.170,1) | **895,5 ms** (vivo, pico 926,6) | 2.500–2.900 ms |
-| Agente `mapa` 10.000 archivos (`--json`, 20×500) | 37,7 ms (mín. 37,3) | **37,2 ms** (mín. 33,4 / pico 58,4) | 284,7 ms |
+| Proceso creado (`proceso`) | **22,6 ms** (pico 23,2) | **23,6 ms** (pico 25,9) | — |
+| Ventana principal · entrada disponible | **301,6 ms** (pico 316,0) | 576,9 ms (pico 598,7) | 996 ms (lanzador, 862–1.112) |
+| Ventana principal · desde lanzador (`ShellExecuteExW`) | **326,9 ms** (pico 337,2) | 607,3 ms (pico 616,0) | 996 ms (862–1.112) |
+| Ventana principal · todo montado | 1.667,6 ms (pico 1.690,1) | **605,3 ms** (pico 628,2) | 2.640 ms |
+| JPEG 1200×800 · foto visible en frío | **338,9 ms** (pico 355,6) | 617,4 ms (pico 737,7; todo 626,6) | 980 ms (visor 2.440 ms) |
+| JPEG 1200×800 · Inicio rápido (`--precargar`, mismo `HWND`) | 121,8 ms (pico 168,1; ventana 63,2) | **96,8 ms** (pico 111,4; entrega 42,5) | 42,5 ms (ventana 198–252 ms) |
+| Vídeo H.264 720p · primer fotograma real en frío (cero `ffmpeg`) | **345,4 ms** (pico 356,2; relevo 2.131,5) | **638,8 ms** (NV12+WASAPI vivo, pico 691,9) | 2.750 ms (pico 25 s) |
+| Vídeo HEVC `.mov` · primer fotograma real en frío | **450,2 ms** (pico 491,2; relevo 2.279,6) | **644,2 ms** (vivo, pico 667,1) | 2.500–2.900 ms |
+| Agente `mapa` 10.000 archivos (`--json`, 20×500) | 43,0 ms (mín. 40,0) | **39,1 ms** (mín. 37,6 / pico 45,7) | 284,7 ms |
+| Pruebas pesadas v1.0 (PDF 100 pág. extraer / CSV 50k→JSON) | 41,0 ms / 109,9 ms | **27,4 ms** / **63,5 ms** | — |
 
 ## Benchmarks medidos v0.3 (CLI y motores, Windows 11, 16 hilos, mediana)
 
@@ -161,11 +191,13 @@ Separando los **4 hitos gráficos reales** (mediana y pico máximo) del arranque
 ## Estructura del workspace
 
 - [`crates/navaja-core`](crates/navaja-core/src/lib.rs): familias de archivo (`KINDS`), detección de visor, `parse_pages`, `human_size` y reserva atómica `unique_path`.
-- [`crates/navaja-fs`](crates/navaja-fs/src/lib.rs) y [`agent.rs`](crates/navaja-fs/src/agent.rs): listado Win32 `FindFirstFileExW` en un pase (+ OneDrive `F_CLOUD`), orden natural, búsqueda recursiva `rayon`, Papelera `SHFileOperationW`, `map_folder`, `find_duplicates` 3 fases y organización con `--simular`.
-- [`crates/navaja-image`](crates/navaja-image/src/lib.rs): ruta SIMD `zune-png` + `jpeg-encoder` + `fast_image_resize` (`Lanczos3`), conversión paralela (9 formatos), aplanado alfa y miniaturas.
-- [`crates/navaja-pdf`](crates/navaja-pdf/src/lib.rs): `pdf_info`, `pdf_merge`, `pdf_extract` y `pdf_rotate` en Rust puro (`lopdf`).
-- [`crates/navaja-media`](crates/navaja-media/src/lib.rs): servidor HTTP/1.1 local `127.0.0.1` con token y `Range: bytes=...` (`206 Partial Content`) + `ffprobe` sin consola.
-- [`crates/navaja-video`](crates/navaja-video/src/lib.rs): planificador `plan_limit`, presets 2026, escalera de resolución, 60→30 fps, HDR→SDR, remux rápido, NVENC/QSV/AMF, GIF 2 pasadas y portapapeles `CF_HDROP`.
+- [`crates/navaja-fs`](crates/navaja-fs/src/lib.rs), [`agent.rs`](crates/navaja-fs/src/agent.rs) y [`explorer.rs`](crates/navaja-fs/src/explorer.rs): listado Win32 `FindFirstFileExW` en un pase (+ OneDrive `F_CLOUD`), orden natural, búsqueda recursiva `rayon`, Papelera `SHFileOperationW`, `batch_rename` atómico en dos fases, `UndoStack`, duplicado seguro, `map_folder`, `find_duplicates` 3 fases y organización con `--simular`.
+- [`crates/navaja-image`](crates/navaja-image/src/lib.rs): ruta SIMD `zune-png` + `jpeg-encoder` + `fast_image_resize` (`Lanczos3`), orientación EXIF, conversión paralela (9 formatos), aplanado alfa y miniaturas.
+- [`crates/navaja-pdf`](crates/navaja-pdf/src/lib.rs): lector (`hayro` 100 % Rust puro + extracción/búsqueda de texto) y editor (`pdf_info`, `pdf_merge`, `pdf_extract`, `pdf_rotate` con `lopdf`).
+- [`crates/navaja-convert`](crates/navaja-convert/src/lib.rs): motor puro Rust para `CSV ⇄ JSON ⇄ TSV ⇄ Markdown ⇄ HTML`, `Markdown ⇄ HTML` y `ZIP` (`zip` + `zlib-rs`, anti *zip-slip*).
+- [`crates/navaja-media`](crates/navaja-media/src/lib.rs): servidor HTTP/1.1 local `127.0.0.1` con token, `Range: bytes=...` (`206`), caché LRU `/pdf-page/...`, iconos Shell `/shell-icon/...` y `/tx/` para HEVC.
+- [`crates/navaja-video`](crates/navaja-video/src/lib.rs): planificador `plan_limit`, presets 2026, escalera de resolución, 60→30 fps, HDR→SDR, `mp4`/`webm`/`gif`, NVENC/QSV/AMF y portapapeles `CF_HDROP`.
 - [`crates/navaja-cli`](crates/navaja-cli/src/main.rs): binario `navaja.exe` con salida legible y `--json`.
-- [`crates/navaja-desktop`](crates/navaja-desktop/src/main.rs): binario `navaja-desktop.exe` (Tauri v2), 19 comandos IPC, 4 vistas, 4 temas y `--smoke`.
+- [`crates/navaja-desktop`](crates/navaja-desktop/src/main.rs): binario `navaja-desktop.exe` (Tauri v2 + `startup.rs` Media Foundation + `instance.rs` + `win_shell.rs`), 4 vistas, 4 temas DWM Windows 11 y `--smoke`.
+- [`scripts/instalar.ps1`](scripts/instalar.ps1): instalador portable sin permisos de administrador (`-Escritorio`, `-MenuContextual`, `-InicioRapido`, `-SoloCarpeta`, `-Desinstalar`).
 - [`skills/navaja/SKILL.md`](skills/navaja/SKILL.md): skill lista para instalar en agentes de IA (Claude Code, Codex, Antigravity).

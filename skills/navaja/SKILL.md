@@ -1,6 +1,6 @@
 ---
 name: navaja
-description: Ultra-fast local CLI toolkit for AI agents on Windows to inspect, search, organize, deduplicate, and transform files (images, videos, PDFs) in milliseconds with JSON output and OneDrive cloud-only safety.
+description: Ultra-fast local CLI toolkit for AI agents on Windows to inspect, search, organize, deduplicate, and transform files (images, videos, PDFs, tables, documents, ZIP) in milliseconds with JSON output and OneDrive cloud-only safety.
 ---
 
 # Navaja CLI for AI Agents
@@ -46,9 +46,15 @@ navaja --json papelera "viejo.zip"
 # Parallel multi-core image conversion (jpg, png, webp, bmp, gif, tiff, ico, tga, qoi)
 navaja --json convertir "C:\Fotos\*.png" -a jpg -o "C:\Salida" --calidad 85 --max-lado 1920
 
-# GPU-accelerated video shrink to strict MB limit (presets: discord, nitro, whatsapp, whatsapp-ligero, messenger, correo)
+# GPU-accelerated video shrink to strict MB limit (presets: discord, nitro, whatsapp, whatsapp-ligero, messenger, correo; formats: mp4, webm, gif)
 navaja --json encoger "clip.mov" --preset whatsapp-ligero --copiar
-navaja --json encoger "demo.mp4" --mb 8 --formato gif
+navaja --json encoger "demo.mp4" --mb 8 --formato webm
+
+# Pure-Rust tabular data, document & ZIP conversions (zero external dependencies, anti zip-slip)
+navaja --json datos "notas.csv" -a json -o "notas.json"
+navaja --json doc "apuntes.md" -a html -o "apuntes.html"
+navaja --json zip crear "carpeta" "notas.csv" -o "copia.zip"
+navaja --json zip extraer "copia.zip" -o "destino"
 
 # Pure-native PDF operations (info, merge, extract page ranges, rotate)
 navaja --json pdf info "informe.pdf"

@@ -1,0 +1,61 @@
+name: CI & Portable Windows Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests
+        run: cargo test --workspace --lib --bins --tests
+
+      - name: Build release binaries
+        run: cargo build --release --workspace
+
+      - name: Smoke test desktop binary
+        shell: pwsh
+        run: |
+          $out = .\target\release\navaja-desktop.exe --smoke | Out-String
+          Write-Host $out
+          $json = $out | ConvertFrom-Json
+          if (-not $json.ok) { throw "Smoke test failed" }
+
+      - name: Package portable ZIP
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          Copy-Item target\release\navaja.exe dist\
+          Copy-Item target\release\navaja-desktop.exe dist\
+          Copy-Item scripts\instalar.ps1 dist\
+          Copy-Item README.md, LICENSE, CHANGELOG.md dist\
+          Compress-Archive -Path dist\* -DestinationPath Navaja-Rust-win64-portable.zip -Force
+
+      - name: Upload portable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Navaja-Rust-win64-portable
+          path: Navaja-Rust-win64-portable.zip
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: Navaja-Rust-win64-portable.zip
+          generate_release_notes: true
