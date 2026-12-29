@@ -1,7 +1,13 @@
 pub mod agent;
+pub mod explorer;
 pub use agent::{
     DuplicateGroup, DuplicateReport, FolderMap, KindBucket, MoveStep, TopDir, TopFile, TrashPlan,
     find_duplicates, map_folder, move_entries, safe_rename, safe_trash,
+};
+pub use explorer::{
+    BatchRenameItem, BatchRenamePlan, BatchRenameResult, DuplicateFilesResult, UNDO_STACK_CAP,
+    UndoAction, UndoOutcome, UndoStack, batch_rename_apply, batch_rename_plan, duplicate_files,
+    execute_rename_pairs,
 };
 
 use rayon::prelude::*;
@@ -755,9 +761,17 @@ pub enum Sort {
 }
 
 pub fn sort_entries(entries: &mut [Entry], order: Sort) {
+    sort_entries_with_options(entries, order, true);
+}
+
+pub fn sort_entries_with_options(entries: &mut [Entry], order: Sort, dirs_first: bool) {
     let cmp = |a: &Entry, b: &Entry| {
-        (b.1 & F_DIR)
-            .cmp(&(a.1 & F_DIR))
+        let dir_ord = if dirs_first {
+            (b.1 & F_DIR).cmp(&(a.1 & F_DIR))
+        } else {
+            Ordering::Equal
+        };
+        dir_ord
             .then_with(|| match order {
                 Sort::Name => Ordering::Equal,
                 Sort::Size => b.2.cmp(&a.2),
@@ -1133,7 +1147,26 @@ pub fn quick_places() -> Vec<QuickPlace> {
                 base.join("Documents"),
             ],
         ),
-        ("home", "Usuario", vec![base.clone()]),
+        (
+            "pictures",
+            "Imágenes",
+            vec![
+                base.join("OneDrive").join("Imágenes"),
+                base.join("OneDrive").join("Pictures"),
+                base.join("Pictures"),
+            ],
+        ),
+        (
+            "videos",
+            "Vídeos",
+            vec![base.join("Videos"), base.join("Vídeos")],
+        ),
+        (
+            "music",
+            "Música",
+            vec![base.join("Music"), base.join("Música")],
+        ),
+        ("home", "Inicio", vec![base.clone()]),
     ];
 
     let mut out = Vec::new();

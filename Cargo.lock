@@ -2672,7 +2672,7 @@ checksum = "308d96db8debc727c3fd9744aac51751243420e46edf401010908da7f8d5e57c"
 
 [[package]]
 name = "navaja-cli"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "clap",
  "glob",
@@ -2692,7 +2692,7 @@ dependencies = [
 
 [[package]]
 name = "navaja-convert"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "navaja-core",
  "navaja-fs",
@@ -2705,7 +2705,7 @@ dependencies = [
 
 [[package]]
 name = "navaja-core"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "serde",
  "tempfile",
@@ -2713,7 +2713,7 @@ dependencies = [
 
 [[package]]
 name = "navaja-desktop"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "image",
  "navaja-convert",
@@ -2729,12 +2729,13 @@ dependencies = [
  "tauri-build",
  "tempfile",
  "windows",
+ "windows-core",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "navaja-fs"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "natord",
  "navaja-core",
@@ -2748,7 +2749,7 @@ dependencies = [
 
 [[package]]
 name = "navaja-image"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "fast_image_resize",
  "image",
@@ -2763,7 +2764,7 @@ dependencies = [
 
 [[package]]
 name = "navaja-media"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "getrandom 0.3.4",
  "mime_guess",
@@ -2778,7 +2779,7 @@ dependencies = [
 
 [[package]]
 name = "navaja-pdf"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "hayro",
  "image",
@@ -2791,7 +2792,7 @@ dependencies = [
 
 [[package]]
 name = "navaja-video"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "navaja-core",
  "navaja-media",

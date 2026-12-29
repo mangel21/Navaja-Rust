@@ -19,6 +19,7 @@
       sortDir: 1,
       entries: [],
       filtered: [],
+      displayItems: [],
       filterQuery: "",
       searchMode: false,
       searchQuery: "",
@@ -36,6 +37,27 @@
     collapsed: localStorage.getItem("navaja_rail_collapsed") === "1",
     quickLookOpen: true,
     quickLookReqId: 0,
+    dirsFirst: localStorage.getItem("navaja_dirs_first") !== "0",
+    colorIcons: localStorage.getItem("navaja_color_icons") === "1",
+    shellIconBaseUrl: null,
+    alwaysOnTop: false,
+    quickPlaces: [],
+    drives: [],
+    recentDirs: (() => {
+      try { return JSON.parse(localStorage.getItem("navaja_recent_dirs") || "[]") || []; }
+      catch (_) { return []; }
+    })(),
+    closedTabs: [],
+    gotoOpen: false,
+    gotoItems: [],
+    gotoIdx: 0,
+    batchRenamePaths: [],
+    batchRenamePlan: null,
+    batchRenameTimer: null,
+    shortcutsOpen: false,
+    rubberBand: null,
+    dragOutPending: null,
+    suppressNextRowClick: false,
     system: null,
     boot: null,
     capabilitiesLoaded: false,
@@ -265,12 +287,102 @@
     return parts[parts.length - 1] || path;
   }
 
+  function isShellIconCandidate(e) {
+    if (!e || e.is_dir || !state.shellIconBaseUrl) return false;
+    if ((e.flags || 0) & 16) return false; // F_CLOUD: nunca hidratar OneDrive
+    return ["exe", "lnk", "msi", "url", "ico"].includes((e.ext || "").toLowerCase());
+  }
+
   function iconSvgForEntry(e) {
     if (e.is_dir) {
       return `<svg class="fx-ico k-dir" viewBox="0 0 16 16"><path d="M1.8 4h4.2l1.6 1.6H14.2v7.6H1.8z" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>`;
     }
     const cls = e.kind ? `k-${e.kind}` : "";
-    return `<svg class="fx-ico ${cls}" viewBox="0 0 16 16"><path d="M3.5 2h6l3 3v9h-9z" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M9.5 2v3h3" fill="none" stroke="currentColor" stroke-width="1.35"/></svg>`;
+    const fallbackSvg = `<svg class="fx-ico ${cls}" viewBox="0 0 16 16"><path d="M3.5 2h6l3 3v9h-9z" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M9.5 2v3h3" fill="none" stroke="currentColor" stroke-width="1.35"/></svg>`;
+    if (isShellIconCandidate(e)) {
+      const url = `${state.shellIconBaseUrl}?path=${encodeURIComponent(e.full_path)}&size=32`;
+      const hiddenSvg = `<svg class="fx-ico ${cls}" viewBox="0 0 16 16" hidden><path d="M3.5 2h6l3 3v9h-9z" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M9.5 2v3h3" fill="none" stroke="currentColor" stroke-width="1.35"/></svg>`;
+      return `<img class="fx-ico fx-ico-real" src="${escapeHtml(url)}" width="16" height="16" alt="" loading="lazy" decoding="async" onerror="this.hidden=true;if(this.nextElementSibling)this.nextElementSibling.hidden=false;" />${hiddenSvg}`;
+    }
+    return fallbackSvg;
+  }
+
+  function applyExplorerPrefs() {
+    const shell = $("fx-shell");
+    if (shell) shell.dataset.colorIcons = state.colorIcons ? "true" : "false";
+    const dfBtn = $("fx-dirs-first-btn");
+    if (dfBtn) dfBtn.setAttribute("aria-pressed", state.dirsFirst ? "true" : "false");
+    const ciBtn = $("fx-color-icons-btn");
+    if (ciBtn) ciBtn.setAttribute("aria-pressed", state.colorIcons ? "true" : "false");
+  }
+
+  function toggleDirsFirst() {
+    state.dirsFirst = !state.dirsFirst;
+    localStorage.setItem("navaja_dirs_first", state.dirsFirst ? "1" : "0");
+    applyExplorerPrefs();
+    const tab = activeTab();
+    if (tab && tab.path && !tab.searchMode) {
+      loadTabDirectory(tab, tab.path, { pushHistory: false });
+    }
+  }
+
+  function toggleColorIcons() {
+    state.colorIcons = !state.colorIcons;
+    localStorage.setItem("navaja_color_icons", state.colorIcons ? "1" : "0");
+    applyExplorerPrefs();
+  }
+
+  async function toggleAlwaysOnTop(force = null) {
+    if (!invoke) return null;
+    const next = force == null ? !state.alwaysOnTop : !!force;
+    try {
+      const metrics = await invoke("set_always_on_top", { pinned: next });
+      state.alwaysOnTop = !!metrics.is_always_on_top;
+      updateTopbar();
+      if (state.view === "viewer") {
+        showViewerHud(state.alwaysOnTop ? "Ventana fijada delante" : "Ventana desenfijada");
+      } else {
+        showToast(state.alwaysOnTop ? "Ventana fijada siempre delante" : "Ventana desenfijada");
+      }
+      return metrics;
+    } catch (err) {
+      showToast(String(err), "err");
+      return null;
+    }
+  }
+
+  function foldSearchText(s) {
+    return String(s || "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase();
+  }
+
+  function recordRecentDir(path) {
+    const clean = String(path || "").trim();
+    if (!clean) return;
+    const now = Math.floor(Date.now() / 1000);
+    const list = state.recentDirs.slice();
+    const hit = list.find((r) => r.path.toLowerCase() === clean.toLowerCase());
+    if (hit) {
+      hit.visits = (hit.visits || 0) + 1;
+      hit.last_ts = now;
+      hit.path = clean;
+    } else {
+      list.push({ path: clean, visits: 1, last_ts: now });
+    }
+    list.sort((a, b) => (b.last_ts || 0) - (a.last_ts || 0) || (b.visits || 0) - (a.visits || 0));
+    state.recentDirs = list.slice(0, 40);
+    try {
+      localStorage.setItem("navaja_recent_dirs", JSON.stringify(state.recentDirs));
+    } catch (_) {}
+    if (invoke) {
+      invoke("record_recent_dir", { path: clean })
+        .then((diskList) => {
+          if (Array.isArray(diskList) && diskList.length) state.recentDirs = diskList;
+        })
+        .catch(() => {});
+    }
   }
 
   // ========= TEMA Y RAIL =========
@@ -303,12 +415,19 @@
 
   function updateTopbar() {
     const badge = $("topbar-badge");
+    const showFolderBtn = $("topbar-show-folder-btn");
     const toolsBtn = $("topbar-tools-btn");
     const newViewerBtn = $("topbar-new-viewer-btn");
+    const pinBtn = $("topbar-pin-btn");
     const trayBtn = $("topbar-tray-btn");
     trayBtn.setAttribute("aria-pressed", state.trayMode ? "true" : "false");
+    if (pinBtn) {
+      pinBtn.setAttribute("aria-pressed", state.alwaysOnTop ? "true" : "false");
+      pinBtn.textContent = state.alwaysOnTop ? "Fijada" : "Fijar";
+    }
     if (state.view === "viewer" && state.viewerDesc) {
       $("topbar-title").textContent = state.viewerDesc.name;
+      if (showFolderBtn) showFolderBtn.hidden = !state.viewerDesc.path;
       toolsBtn.hidden = !state.viewerOnly;
       newViewerBtn.hidden = false;
       if (state.viewerDesc.cloud_only) {
@@ -335,6 +454,7 @@
         state.view === "convert" ? "Convertir" :
         state.view === "pdf" ? "PDF" : "Sistema";
       badge.hidden = true;
+      if (showFolderBtn) showFolderBtn.hidden = true;
       toolsBtn.hidden = true;
       newViewerBtn.hidden = true;
     }
@@ -456,6 +576,41 @@
     });
   }
 
+  function dateBucketLabel(unixSec) {
+    if (!unixSec) return "Anterior";
+    const now = new Date();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() / 1000;
+    const yesterdayStart = todayStart - 86400;
+    const weekStart = todayStart - 6 * 86400;
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).getTime() / 1000;
+    if (unixSec >= todayStart) return "Hoy";
+    if (unixSec >= yesterdayStart) return "Ayer";
+    if (unixSec >= weekStart) return "Esta semana";
+    if (unixSec >= monthStart) return "Este mes";
+    return "Anterior";
+  }
+
+  function buildDisplayItems(tab) {
+    const items = tab.filtered;
+    if (tab.sort !== "fecha" || tab.searchMode || items.length === 0) {
+      tab.displayItems = items.map((entry, entryIdx) => ({ isGroup: false, entry, entryIdx }));
+      return;
+    }
+    const out = [];
+    let currentHeader = null;
+    for (let i = 0; i < items.length; i++) {
+      const e = items[i];
+      const bucket = state.dirsFirst && e.is_dir ? "Carpetas" : dateBucketLabel(e.modified);
+      if (!currentHeader || currentHeader.label !== bucket) {
+        currentHeader = { isGroup: true, label: bucket, count: 0 };
+        out.push(currentHeader);
+      }
+      currentHeader.count++;
+      out.push({ isGroup: false, entry: e, entryIdx: i });
+    }
+    tab.displayItems = out;
+  }
+
   function applyLocalFilter(tab) {
     const q = tab.filterQuery.trim().toLowerCase();
     if (!q || tab.searchMode) {
@@ -468,10 +623,15 @@
       });
     }
     if (tab.sortDir === -1 && !tab.searchMode) {
-      const dirs = tab.filtered.filter((e) => e.is_dir).reverse();
-      const files = tab.filtered.filter((e) => !e.is_dir).reverse();
-      tab.filtered = dirs.concat(files);
+      if (state.dirsFirst) {
+        const dirs = tab.filtered.filter((e) => e.is_dir).reverse();
+        const files = tab.filtered.filter((e) => !e.is_dir).reverse();
+        tab.filtered = dirs.concat(files);
+      } else {
+        tab.filtered = tab.filtered.slice().reverse();
+      }
     }
+    buildDisplayItems(tab);
   }
 
   async function loadTabDirectory(tab, path, opts = {}) {
@@ -479,7 +639,7 @@
     const pushHistory = opts.pushHistory !== false;
     state.dirLoading = true;
     try {
-      const res = await invoke("list_directory", { path, sort: tab.sort });
+      const res = await invoke("list_directory", { path, sort: tab.sort, dirsFirst: state.dirsFirst });
       const keepSearch = tab.searchMode || document.activeElement === $("fx-filter-input");
       const pendingQuery = tab.searchMode ? ($("fx-filter-input").value || tab.searchQuery) : tab.filterQuery;
 
@@ -509,8 +669,19 @@
         tab.filterQuery = pendingQuery;
       }
       applyLocalFilter(tab);
+      recordRecentDir(res.path);
+      if (opts.selectPath) {
+        const want = String(opts.selectPath).toLowerCase();
+        const foundIdx = tab.filtered.findIndex((e) => e.full_path.toLowerCase() === want);
+        if (foundIdx >= 0) {
+          tab.selected.add(tab.filtered[foundIdx].full_path);
+          tab.focus = foundIdx;
+          tab.anchor = foundIdx;
+        }
+      }
       if (tab.id === state.activeTabId) {
         syncActiveTabUI({ preserveFilterInput: keepSearch });
+        if (opts.selectPath && tab.focus >= 0) ensureIndexVisible(tab.focus);
         if (tab.searchMode && pendingQuery.trim()) {
           runDeepSearch(tab, pendingQuery);
         }
@@ -556,6 +727,7 @@
         kind: r.kind,
       }));
       tab.filtered = tab.entries;
+      buildDisplayItems(tab);
       tab.selected.clear();
       tab.anchor = -1;
       tab.focus = -1;
@@ -613,13 +785,15 @@
 
   function renderVirtualRows() {
     const tab = activeTab();
-    const items = tab.filtered;
+    const display = tab.displayItems && tab.displayItems.length
+      ? tab.displayItems
+      : tab.filtered.map((entry, entryIdx) => ({ isGroup: false, entry, entryIdx }));
     const vp = $("fx-viewport");
     const spacer = $("fx-spacer");
     const rowsEl = $("fx-rows");
     const emptyEl = $("fx-empty");
 
-    if (items.length === 0) {
+    if (tab.filtered.length === 0) {
       spacer.style.height = "0px";
       rowsEl.innerHTML = "";
       emptyEl.hidden = false;
@@ -632,20 +806,26 @@
     }
 
     emptyEl.hidden = true;
-    const totalH = items.length * ROW_H;
+    const totalH = display.length * ROW_H;
     spacer.style.height = `${totalH}px`;
 
     const viewH = vp.clientHeight || 600;
     const scrollTop = vp.scrollTop;
     const startIdx = Math.max(0, Math.floor(scrollTop / ROW_H) - OVERSCAN);
-    const endIdx = Math.min(items.length, Math.ceil((scrollTop + viewH) / ROW_H) + OVERSCAN);
+    const endIdx = Math.min(display.length, Math.ceil((scrollTop + viewH) / ROW_H) + OVERSCAN);
 
     rowsEl.style.transform = `translateY(${startIdx * ROW_H}px)`;
     const searchCls = tab.searchMode ? " search-cols" : "";
 
     let html = "";
-    for (let i = startIdx; i < endIdx; i++) {
-      const e = items[i];
+    for (let vis = startIdx; vis < endIdx; vis++) {
+      const item = display[vis];
+      if (item.isGroup) {
+        html += `<div class="fx-group-row" role="presentation"><span>${escapeHtml(item.label)}</span><span class="fx-group-count">${item.count}</span></div>`;
+        continue;
+      }
+      const i = item.entryIdx;
+      const e = item.entry;
       const sel = tab.selected.has(e.full_path) ? " selected" : "";
       const foc = tab.focus === i ? " focused" : "";
       const dirCls = e.is_dir ? " is-dir" : "";
@@ -654,10 +834,12 @@
         ? `<div class="fx-cell folder-cell mono" title="${escapeHtml(e.folder || "")}">${escapeHtml(e.folder || "")}</div>`
         : "";
       html += `
-        <div class="fx-row${searchCls}${sel}${foc}${dirCls}" data-idx="${i}" role="option" aria-selected="${sel ? "true" : "false"}">
+        <div class="fx-row${searchCls}${sel}${foc}${dirCls}" data-idx="${i}" data-vis="${vis}" role="option" aria-selected="${sel ? "true" : "false"}">
           <div class="fx-cell name-cell" title="${escapeHtml(e.full_path)}">
-            ${iconSvgForEntry(e)}
-            <span class="fx-name-text">${escapeHtml(e.name)}</span>
+            <span class="fx-drag-handle" data-drag-idx="${i}">
+              ${iconSvgForEntry(e)}
+              <span class="fx-name-text">${escapeHtml(e.name)}</span>
+            </span>
           </div>
           ${folderCell}
           <div class="fx-cell"><span class="file-ext-tag">${escapeHtml(typeLabel)}</span></div>
@@ -674,8 +856,13 @@
   }
 
   function ensureIndexVisible(idx) {
+    const tab = activeTab();
     const vp = $("fx-viewport");
-    const top = idx * ROW_H;
+    const vis = tab.displayItems?.length
+      ? tab.displayItems.findIndex((it) => !it.isGroup && it.entryIdx === idx)
+      : idx;
+    const rowIdx = vis >= 0 ? vis : idx;
+    const top = rowIdx * ROW_H;
     const bot = top + ROW_H;
     if (top < vp.scrollTop) vp.scrollTop = top;
     else if (bot > vp.scrollTop + vp.clientHeight) vp.scrollTop = bot - vp.clientHeight;
@@ -685,10 +872,10 @@
     const tab = activeTab();
     const sel = getSelectedEntries(tab);
     const n = sel.length;
-    const hasOne = n === 1;
     const focused = tab.focus >= 0 && tab.focus < tab.filtered.length ? tab.filtered[tab.focus] : sel[0] || null;
 
-    $("fx-rename-btn").disabled = !hasOne;
+    $("fx-rename-btn").disabled = n === 0;
+    $("fx-rename-btn").title = n > 1 ? `Renombrar en lote (${n} elementos, F2)` : "Renombrar (F2)";
     $("fx-trash-btn").disabled = n === 0;
 
     const totalSize = sel.reduce((acc, e) => acc + (e.is_dir ? 0 : (e.size || 0)), 0);
@@ -827,17 +1014,338 @@
   async function actionRenameSelected() {
     const tab = activeTab();
     const sel = getSelectedEntries(tab);
-    if (sel.length !== 1) return;
+    if (sel.length === 0) return;
+    if (sel.length > 1) {
+      openBatchRenameModal(sel.map((e) => e.full_path));
+      return;
+    }
     const entry = sel[0];
     const nextName = await askInputModal("Renombrar elemento", entry.name);
     if (!nextName || nextName.trim() === entry.name) return;
     try {
       await invoke("rename_file", { path: entry.full_path, newName: nextName.trim() });
-      showToast(`Renombrado a «${nextName.trim()}»`, "ok");
+      showToast(`Renombrado a «${nextName.trim()}» · Ctrl+Z para deshacer`, "ok");
       await loadTabDirectory(tab, tab.path, { pushHistory: false });
     } catch (err) {
       showToast(String(err), "err");
     }
+  }
+
+  function closeBatchRenameModal() {
+    clearTimeout(state.batchRenameTimer);
+    state.batchRenamePaths = [];
+    state.batchRenamePlan = null;
+    $("batch-rename-backdrop").hidden = true;
+  }
+
+  async function refreshBatchRenamePreview() {
+    if (!invoke || !state.batchRenamePaths.length) return;
+    const tpl = $("br-template").value;
+    try {
+      const plan = await invoke("batch_rename_plan", {
+        paths: state.batchRenamePaths,
+        template: tpl,
+      });
+      state.batchRenamePlan = plan;
+      const badge = $("br-badge");
+      if (plan.needs_two_phase) {
+        badge.textContent = "2 fases atómico";
+        badge.hidden = false;
+      } else {
+        badge.textContent = `${plan.items.length} elementos`;
+        badge.hidden = false;
+      }
+      const errBox = $("br-errors");
+      if (plan.errors && plan.errors.length) {
+        errBox.textContent = plan.errors.join(" · ");
+        errBox.hidden = false;
+      } else {
+        errBox.textContent = "";
+        errBox.hidden = true;
+      }
+      $("br-preview-body").innerHTML = plan.items
+        .map((it) => {
+          const cls = it.error ? "br-row-err" : !it.changed ? "br-row-same" : "";
+          const right = it.error ? `${it.new_name} (${it.error})` : it.new_name;
+          return `<tr class="${cls}"><td class="mono">${escapeHtml(it.old_name)}</td><td class="br-arrow">→</td><td class="mono">${escapeHtml(right)}</td></tr>`;
+        })
+        .join("");
+      $("br-apply").disabled = !(plan.ok && plan.has_changes);
+    } catch (err) {
+      $("br-errors").textContent = String(err);
+      $("br-errors").hidden = false;
+      $("br-apply").disabled = true;
+    }
+  }
+
+  function openBatchRenameModal(paths, initialTemplate = "{nombre}_{n:03}") {
+    if (!paths || paths.length < 2) return;
+    state.batchRenamePaths = paths.slice();
+    state.batchRenamePlan = null;
+    $("br-title").textContent = `Renombrar en lote (${paths.length} elementos)`;
+    $("br-template").value = initialTemplate;
+    $("br-errors").hidden = true;
+    $("br-apply").disabled = true;
+    $("batch-rename-backdrop").hidden = false;
+    refreshBatchRenamePreview();
+    requestAnimationFrame(() => {
+      $("br-template").focus();
+      $("br-template").select();
+    });
+  }
+
+  async function applyBatchRename() {
+    if (!invoke || !state.batchRenamePaths.length) return;
+    const tpl = $("br-template").value;
+    try {
+      const res = await invoke("batch_rename_apply", {
+        paths: state.batchRenamePaths,
+        template: tpl,
+      });
+      closeBatchRenameModal();
+      const phaseNote = res.two_phase ? " (atómico 2 fases)" : "";
+      showToast(`${res.count} elemento${res.count === 1 ? "" : "s"} renombrado${res.count === 1 ? "" : "s"}${phaseNote} · Ctrl+Z para deshacer`, "ok");
+      const tab = activeTab();
+      await loadTabDirectory(tab, tab.path, { pushHistory: false });
+      return res;
+    } catch (err) {
+      $("br-errors").textContent = String(err);
+      $("br-errors").hidden = false;
+      showToast(String(err), "err");
+      return null;
+    }
+  }
+
+  async function actionDuplicateSelected() {
+    const tab = activeTab();
+    const sel = getSelectedEntries(tab);
+    if (!sel.length || !invoke) return;
+    try {
+      const res = await invoke("duplicate_files", { paths: sel.map((e) => e.full_path) });
+      const skip = res.skipped_cloud ? ` (${res.skipped_cloud} solo-nube omitidos)` : "";
+      showToast(`${res.created.length} copia${res.created.length === 1 ? "" : "s"} creada${res.created.length === 1 ? "" : "s"}${skip}`, "ok");
+      await loadTabDirectory(tab, tab.path, { pushHistory: false, selectPath: res.created[0] || null });
+      return res;
+    } catch (err) {
+      showToast(String(err), "err");
+      return null;
+    }
+  }
+
+  async function actionUndoLast() {
+    if (!invoke) return null;
+    try {
+      const res = await invoke("undo_last_action");
+      const kind = res.undone.length === 0 && res.skipped.length > 0 ? "err" : "ok";
+      showToast(res.summary, kind);
+      const tab = activeTab();
+      if (state.view === "files" && tab.path) {
+        await loadTabDirectory(tab, tab.path, { pushHistory: false });
+      }
+      return res;
+    } catch (err) {
+      showToast(String(err), "err");
+      return null;
+    }
+  }
+
+  function closeTabById(id) {
+    if (state.tabs.length <= 1) return;
+    const idx = state.tabs.findIndex((t) => t.id === id);
+    if (idx < 0) return;
+    const removed = state.tabs[idx];
+    if (removed.path) {
+      state.closedTabs.push(removed.path);
+      if (state.closedTabs.length > 20) state.closedTabs.shift();
+    }
+    state.tabs.splice(idx, 1);
+    if (state.activeTabId === id) {
+      state.activeTabId = state.tabs[Math.max(0, idx - 1)].id;
+    }
+    syncActiveTabUI();
+  }
+
+  function reopenClosedTab() {
+    const path = state.closedTabs.pop();
+    if (!path) {
+      showToast("No hay pestañas cerradas para reabrir.");
+      return false;
+    }
+    const nt = makeTab(path);
+    state.tabs.push(nt);
+    state.activeTabId = nt.id;
+    loadTabDirectory(nt, path);
+    return true;
+  }
+
+  async function revealFileInExplorerTab(filePath) {
+    const clean = String(filePath || "").trim();
+    state.viewerOnly = false;
+    $("shell").classList.remove("viewer-only");
+    setView("files");
+    if (!clean) return;
+    const sepIdx = Math.max(clean.lastIndexOf("\\"), clean.lastIndexOf("/"));
+    const dir = sepIdx > 0 ? clean.slice(0, sepIdx) : (state.boot?.default_dir || "");
+    const targetDir = /^[A-Za-z]:$/.test(dir) ? `${dir}\\` : dir;
+    const tab = activeTab();
+    await loadTabDirectory(tab, targetDir, { selectPath: clean });
+  }
+
+  // ========= PALETA «IR A CARPETA» (Ctrl+P) Y ATAJOS (F1) =========
+  function resolveDirectGoToPath(raw) {
+    const q = raw.trim();
+    if (!q) return null;
+    const tab = activeTab();
+    const home = state.boot?.default_dir || "";
+    if (q === "..") {
+      return tab.parent || null;
+    }
+    if (q === "~" || q.startsWith("~/") || q.startsWith("~\\")) {
+      if (!home) return null;
+      const tail = q.slice(1).replace(/^[\\/]+/, "");
+      return tail ? `${home.replace(/[\\/]+$/, "")}\\${tail.replace(/\//g, "\\")}` : home;
+    }
+    if (/^[A-Za-z]:[\\/]/.test(q) || /^\\\\/.test(q)) {
+      return q;
+    }
+    if (/^[A-Za-z]:$/.test(q)) {
+      return `${q}\\`;
+    }
+    if (q.startsWith("..\\") || q.startsWith("../")) {
+      let base = (tab.path || home).replace(/[\\/]+$/, "");
+      const parts = q.split(/[\\/]/);
+      for (const seg of parts) {
+        if (!seg || seg === ".") continue;
+        if (seg === "..") {
+          const i = Math.max(base.lastIndexOf("\\"), base.lastIndexOf("/"));
+          if (i > 1) base = base.slice(0, i);
+        } else {
+          base = `${base}\\${seg}`;
+        }
+      }
+      return /^[A-Za-z]:$/.test(base) ? `${base}\\` : base;
+    }
+    if (q.includes("\\") || q.includes("/")) {
+      const base = (tab.path || home).replace(/[\\/]+$/, "");
+      return `${base}\\${q.replace(/\//g, "\\")}`;
+    }
+    return null;
+  }
+
+  function buildGoToCandidates(query) {
+    const raw = String(query || "").trim();
+    const folded = foldSearchText(raw);
+    const tokens = folded.split(/\s+/).filter(Boolean);
+    const items = [];
+    const seen = new Set();
+
+    const direct = resolveDirectGoToPath(raw);
+    if (direct) {
+      const key = direct.replace(/[\\/]+$/, "").toLowerCase();
+      seen.add(key);
+      items.push({
+        label: raw === ".." ? "Carpeta superior (..)" : `Ir a «${raw}»`,
+        path: direct,
+        kind: "Ruta",
+        score: 1000,
+      });
+    }
+
+    const pushCandidate = (label, path, kind, baseScore) => {
+      if (!path) return;
+      const key = path.replace(/[\\/]+$/, "").toLowerCase();
+      if (seen.has(key)) return;
+      const hay = foldSearchText(`${label} ${path}`);
+      if (tokens.length > 0 && !tokens.every((tk) => hay.includes(tk))) return;
+      seen.add(key);
+      let score = baseScore;
+      if (folded && foldSearchText(label).startsWith(folded)) score += 40;
+      items.push({ label, path, kind, score });
+    };
+
+    const tab = activeTab();
+    if (tab?.parent) {
+      pushCandidate("Carpeta superior (..)", tab.parent, "Subir", 160);
+    }
+    for (const q of state.quickPlaces) {
+      pushCandidate(q.label, q.path, "Lugar", 140);
+    }
+    for (const d of state.drives) {
+      pushCandidate(`${d.letter}: ${d.label}`, d.path, "Unidad", 120);
+    }
+    for (const r of state.recentDirs) {
+      pushCandidate(tabDisplayTitle(r.path), r.path, "Reciente", 100 + Math.min(20, r.visits || 0));
+    }
+
+    items.sort((a, b) => b.score - a.score);
+    return items.slice(0, 40);
+  }
+
+  function renderGoToList() {
+    const ul = $("goto-list");
+    const items = state.gotoItems;
+    if (!items.length) {
+      ul.innerHTML = `<li class="meta" style="padding:14px 10px">Sin carpetas coincidentes. Escribe una ruta absoluta, «..» o «~».</li>`;
+      $("goto-count").textContent = "0";
+      return;
+    }
+    state.gotoIdx = clamp(state.gotoIdx, 0, items.length - 1);
+    $("goto-count").textContent = `${state.gotoIdx + 1}/${items.length}`;
+    ul.innerHTML = items
+      .map((it, idx) => `
+        <li>
+          <button class="palette-item${idx === state.gotoIdx ? " active" : ""}" data-goto-idx="${idx}" type="button">
+            <span class="palette-item-main">
+              <span class="palette-item-title">${escapeHtml(it.label)}</span>
+              <span class="palette-item-path mono">${escapeHtml(it.path)}</span>
+            </span>
+            <span class="palette-kind mono">${escapeHtml(it.kind)}</span>
+          </button>
+        </li>`)
+      .join("");
+    const act = ul.querySelector(".palette-item.active");
+    if (act) act.scrollIntoView({ block: "nearest" });
+  }
+
+  async function openGoToPalette() {
+    if (!state.placesLoaded) await loadPlacesAndDrivesDeferred();
+    state.gotoOpen = true;
+    $("goto-backdrop").hidden = false;
+    $("goto-input").value = "";
+    state.gotoIdx = 0;
+    state.gotoItems = buildGoToCandidates("");
+    renderGoToList();
+    requestAnimationFrame(() => {
+      $("goto-input").focus();
+      $("goto-input").select();
+    });
+  }
+
+  function closeGoToPalette() {
+    state.gotoOpen = false;
+    $("goto-backdrop").hidden = true;
+  }
+
+  async function confirmGoTo(newTab = false, explicitIdx = null) {
+    const idx = explicitIdx != null ? explicitIdx : state.gotoIdx;
+    const item = state.gotoItems[idx];
+    if (!item) return;
+    closeGoToPalette();
+    if (state.view !== "files") setView("files");
+    if (newTab) {
+      const nt = makeTab(item.path);
+      state.tabs.push(nt);
+      state.activeTabId = nt.id;
+      await loadTabDirectory(nt, item.path);
+    } else {
+      await loadTabDirectory(activeTab(), item.path);
+    }
+  }
+
+  function openShortcutsModal(force = null) {
+    const next = force == null ? !state.shortcutsOpen : !!force;
+    state.shortcutsOpen = next;
+    $("shortcuts-backdrop").hidden = !next;
   }
 
   async function actionCreateFolder() {
@@ -2867,7 +3375,15 @@
     if (state.placesLoaded || !invoke) return;
     state.placesLoaded = true;
     try {
-      const pd = await invoke("load_places_and_drives");
+      const [pd, recent] = await Promise.all([
+        invoke("load_places_and_drives"),
+        invoke("load_recent_dirs").catch(() => []),
+      ]);
+      state.quickPlaces = pd.quick_dirs || [];
+      state.drives = pd.drives || [];
+      if (Array.isArray(recent) && recent.length) {
+        state.recentDirs = recent;
+      }
       $("fx-places").innerHTML = pd.quick_dirs
         .map((q) => `
           <button class="fx-place-btn" data-go-path="${escapeHtml(q.path)}" type="button" title="${escapeHtml(q.path)}">
@@ -2961,10 +3477,18 @@
     }
     const b = await invoke("fast_boot_info");
     state.boot = b;
+    state.shellIconBaseUrl = b.shell_icon_base_url || null;
     state.trayMode = !!b.tray_mode;
     state.muted = !!b.muted || params.get("muted") === "1";
     populateStaticCatalog(b);
+    applyExplorerPrefs();
     updateTopbar();
+
+    if (listen && b.window_label === "main") {
+      listen("navaja-reveal-in-explorer", async ({ payload }) => {
+        await revealFileInExplorerTab(payload || "");
+      });
+    }
 
     if (b.preloaded) {
       await listen("navaja-instance", async ({payload}) => {
@@ -3078,14 +3602,7 @@
     $("fx-tab-list").addEventListener("click", (e) => {
       const closeBtn = e.target.closest("[data-close-tab]");
       if (closeBtn) {
-        const id = Number(closeBtn.dataset.closeTab);
-        if (state.tabs.length <= 1) return;
-        const idx = state.tabs.findIndex((t) => t.id === id);
-        state.tabs.splice(idx, 1);
-        if (state.activeTabId === id) {
-          state.activeTabId = state.tabs[Math.max(0, idx - 1)].id;
-        }
-        syncActiveTabUI();
+        closeTabById(Number(closeBtn.dataset.closeTab));
         return;
       }
       const tabEl = e.target.closest("[data-tab-id]");
@@ -3141,10 +3658,23 @@
     });
 
     // Barra superior fija (34 px logicos)
-    $("topbar-tools-btn").addEventListener("click", () => {
-      state.viewerOnly = false;
-      $("shell").classList.remove("viewer-only");
-      setView("files");
+    $("topbar-show-folder-btn").addEventListener("click", async () => {
+      const filePath = state.viewerDesc?.path;
+      if (!filePath) return;
+      if (state.boot?.window_label && state.boot.window_label !== "main" && invoke) {
+        await invoke("show_in_main_explorer", { path: filePath }).catch((err) => showToast(String(err), "err"));
+      } else {
+        await revealFileInExplorerTab(filePath);
+      }
+    });
+    $("topbar-tools-btn").addEventListener("click", async () => {
+      if (state.boot?.window_label && state.boot.window_label !== "main" && invoke) {
+        await invoke("show_in_main_explorer", { path: "" }).catch((err) => showToast(String(err), "err"));
+      } else {
+        state.viewerOnly = false;
+        $("shell").classList.remove("viewer-only");
+        setView("files");
+      }
     });
     $("topbar-new-viewer-btn").addEventListener("click", async () => {
       if (state.viewerDesc?.path && invoke) {
@@ -3153,6 +3683,7 @@
         } catch (err) { showToast(String(err), "err"); }
       }
     });
+    $("topbar-pin-btn").addEventListener("click", () => toggleAlwaysOnTop());
     $("topbar-fs-btn").addEventListener("click", async () => {
       if (invoke) {
         await invoke("toggle_fullscreen").catch((err) => showToast(String(err), "err"));
@@ -3163,6 +3694,79 @@
       state.trayMode = await invoke("set_tray_mode", { enabled: !state.trayMode });
       updateTopbar();
       showToast(state.trayMode ? "Bandeja activa (× oculta manteniendo HWND)" : "Bandeja desactivada");
+    });
+    $("topbar-help-btn").addEventListener("click", () => openShortcutsModal());
+
+    // Conmutadores de barra inferior de Archivos
+    $("fx-dirs-first-btn").addEventListener("click", toggleDirsFirst);
+    $("fx-color-icons-btn").addEventListener("click", toggleColorIcons);
+
+    // Paleta «Ir a carpeta» (Ctrl+P)
+    $("goto-backdrop").addEventListener("click", (e) => {
+      if (e.target === $("goto-backdrop")) closeGoToPalette();
+    });
+    $("goto-input").addEventListener("input", (e) => {
+      state.gotoIdx = 0;
+      state.gotoItems = buildGoToCandidates(e.target.value);
+      renderGoToList();
+    });
+    $("goto-input").addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { e.preventDefault(); closeGoToPalette(); return; }
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        if (state.gotoItems.length) {
+          state.gotoIdx = (state.gotoIdx + 1) % state.gotoItems.length;
+          renderGoToList();
+        }
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        if (state.gotoItems.length) {
+          state.gotoIdx = (state.gotoIdx - 1 + state.gotoItems.length) % state.gotoItems.length;
+          renderGoToList();
+        }
+        return;
+      }
+      if (e.key === "Enter") {
+        e.preventDefault();
+        confirmGoTo(e.ctrlKey || e.metaKey);
+      }
+    });
+    $("goto-list").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-goto-idx]");
+      if (btn) confirmGoTo(e.ctrlKey || e.metaKey, Number(btn.dataset.gotoIdx));
+    });
+
+    // Modal de renombrado en lote (F2 > 1)
+    $("br-cancel").addEventListener("click", closeBatchRenameModal);
+    $("batch-rename-backdrop").addEventListener("click", (e) => {
+      if (e.target === $("batch-rename-backdrop")) closeBatchRenameModal();
+    });
+    $("br-template").addEventListener("input", () => {
+      clearTimeout(state.batchRenameTimer);
+      state.batchRenameTimer = setTimeout(refreshBatchRenamePreview, 50);
+    });
+    $("br-tokens").addEventListener("click", (e) => {
+      const chip = e.target.closest("[data-token]");
+      if (!chip) return;
+      const inp = $("br-template");
+      const token = chip.dataset.token;
+      const start = inp.selectionStart ?? inp.value.length;
+      const end = inp.selectionEnd ?? inp.value.length;
+      inp.setRangeText(token, start, end, "end");
+      inp.focus();
+      refreshBatchRenamePreview();
+    });
+    $("batch-rename-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      applyBatchRename();
+    });
+
+    // Hoja de atajos (F1)
+    $("shortcuts-close").addEventListener("click", () => openShortcutsModal(false));
+    $("shortcuts-backdrop").addEventListener("click", (e) => {
+      if (e.target === $("shortcuts-backdrop")) openShortcutsModal(false);
     });
 
     // Archivos: Filtro instantáneo / Búsqueda recursiva paralela
@@ -3249,7 +3853,161 @@
       renderVirtualRows();
     });
 
+    // Archivos: Selección por recuadro (rubber band) + arrastre nativo hacia fuera (solo icono + nombre)
+    const fxVp = $("fx-viewport");
+    const fxRb = $("fx-rubberband");
+
+    function updateRubberBandBox(rb) {
+      const rect = fxVp.getBoundingClientRect();
+      const left = Math.min(rb.startX, rb.curX);
+      const right = Math.max(rb.startX, rb.curX);
+      const topContent = Math.min(rb.startY, rb.curY);
+      const botContent = Math.max(rb.startY, rb.curY);
+
+      fxRb.hidden = false;
+      fxRb.style.left = `${Math.max(0, left)}px`;
+      fxRb.style.top = `${Math.max(0, topContent)}px`;
+      fxRb.style.width = `${Math.max(1, Math.min(rect.width, right) - Math.max(0, left))}px`;
+      fxRb.style.height = `${Math.max(1, botContent - Math.max(0, topContent))}px`;
+
+      const tab = activeTab();
+      const display = tab.displayItems?.length
+        ? tab.displayItems
+        : tab.filtered.map((entry, entryIdx) => ({ isGroup: false, entry, entryIdx }));
+      const firstVis = Math.max(0, Math.floor(topContent / ROW_H));
+      const lastVis = Math.min(display.length - 1, Math.floor(botContent / ROW_H));
+
+      const hitPaths = new Set();
+      let lastHitEntryIdx = -1;
+      for (let v = firstVis; v <= lastVis; v++) {
+        const it = display[v];
+        if (!it || it.isGroup) continue;
+        hitPaths.add(it.entry.full_path);
+        lastHitEntryIdx = it.entryIdx;
+      }
+
+      if (rb.ctrl) {
+        const next = new Set(rb.baseSelection);
+        for (const p of hitPaths) {
+          if (next.has(p)) next.delete(p);
+          else next.add(p);
+        }
+        tab.selected = next;
+      } else if (rb.shift) {
+        const next = new Set(rb.baseSelection);
+        for (const p of hitPaths) next.add(p);
+        tab.selected = next;
+      } else {
+        tab.selected = hitPaths;
+      }
+      if (lastHitEntryIdx >= 0) tab.focus = lastHitEntryIdx;
+      renderVirtualRows();
+      updateSelectionUI();
+    }
+
+    function cancelRubberBand() {
+      const rb = state.rubberBand;
+      if (!rb) return;
+      const tab = activeTab();
+      if (rb.active) {
+        tab.selected = new Set(rb.baseSelection);
+        renderVirtualRows();
+        updateSelectionUI();
+      }
+      fxRb.hidden = true;
+      state.rubberBand = null;
+    }
+
+    fxVp.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || state.view !== "files") return;
+      hideCtx();
+      const handle = e.target.closest(".fx-drag-handle[data-drag-idx]");
+      if (handle) {
+        state.dragOutPending = {
+          startX: e.clientX,
+          startY: e.clientY,
+          idx: Number(handle.dataset.dragIdx),
+          started: false,
+        };
+        return;
+      }
+      if (e.target.closest(".fx-group-row")) return;
+      const rect = fxVp.getBoundingClientRect();
+      // Dejar intacta la barra de desplazamiento vertical
+      if (e.clientX >= rect.right - 14) return;
+      const tab = activeTab();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top + fxVp.scrollTop;
+      state.rubberBand = {
+        startX: x,
+        startY: y,
+        curX: x,
+        curY: y,
+        active: false,
+        baseSelection: new Set(tab.selected),
+        ctrl: e.ctrlKey || e.metaKey,
+        shift: e.shiftKey,
+        pointerId: e.pointerId,
+      };
+    });
+
+    window.addEventListener("pointermove", (e) => {
+      const d = state.dragOutPending;
+      if (d && !d.started) {
+        if (Math.hypot(e.clientX - d.startX, e.clientY - d.startY) > 5) {
+          d.started = true;
+          state.dragOutPending = null;
+          state.suppressNextRowClick = true;
+          const tab = activeTab();
+          const entry = tab.filtered[d.idx];
+          if (entry && !tab.selected.has(entry.full_path)) {
+            tab.selected.clear();
+            tab.selected.add(entry.full_path);
+            tab.focus = d.idx;
+            tab.anchor = d.idx;
+            renderVirtualRows();
+            updateSelectionUI();
+          }
+          const paths = getSelectedEntries(tab).map((x) => x.full_path);
+          if (paths.length && invoke) {
+            invoke("start_drag_out", { paths }).catch(() => {});
+          }
+        }
+        return;
+      }
+
+      const rb = state.rubberBand;
+      if (!rb) return;
+      const rect = fxVp.getBoundingClientRect();
+      rb.curX = clamp(e.clientX - rect.left, 0, rect.width);
+      rb.curY = Math.max(0, e.clientY - rect.top + fxVp.scrollTop);
+      if (!rb.active && Math.hypot(rb.curX - rb.startX, rb.curY - rb.startY) > 4) {
+        rb.active = true;
+        try { fxVp.setPointerCapture(rb.pointerId); } catch (_) {}
+      }
+      if (rb.active) {
+        updateRubberBandBox(rb);
+      }
+    });
+
+    const finishExplorerPointer = () => {
+      state.dragOutPending = null;
+      const rb = state.rubberBand;
+      if (!rb) return;
+      if (rb.active) {
+        state.suppressNextRowClick = true;
+      }
+      fxRb.hidden = true;
+      state.rubberBand = null;
+    };
+    window.addEventListener("pointerup", finishExplorerPointer);
+    window.addEventListener("pointercancel", finishExplorerPointer);
+
     $("fx-rows").addEventListener("click", (e) => {
+      if (state.suppressNextRowClick) {
+        state.suppressNextRowClick = false;
+        return;
+      }
       hideCtx();
       const row = e.target.closest(".fx-row[data-idx]");
       if (!row) return;
@@ -3317,6 +4075,7 @@
       else if (act === "zip-create") actionZipCreateSelected();
       else if (act === "zip-extract") actionZipExtractSelected();
       else if (act === "copy") actionCopySelected();
+      else if (act === "duplicate") actionDuplicateSelected();
       else if (act === "rename") actionRenameSelected();
       else if (act === "trash") actionTrashSelected();
     });
@@ -3908,8 +4667,30 @@
 
     // Atajos globales de teclado
     window.addEventListener("keydown", (e) => {
+      if (e.key === "F1") {
+        e.preventDefault();
+        openShortcutsModal();
+        return;
+      }
+      if (state.shortcutsOpen) {
+        if (e.key === "Escape") { e.preventDefault(); openShortcutsModal(false); }
+        return;
+      }
+      if (state.gotoOpen) {
+        if (e.key === "Escape") { e.preventDefault(); closeGoToPalette(); }
+        return;
+      }
+      if (!$("batch-rename-backdrop").hidden) {
+        if (e.key === "Escape") { e.preventDefault(); closeBatchRenameModal(); }
+        return;
+      }
       if (!$("modal-backdrop").hidden) {
         if (e.key === "Escape") { e.preventDefault(); closeModal(null); }
+        return;
+      }
+      if (state.rubberBand?.active && e.key === "Escape") {
+        e.preventDefault();
+        cancelRubberBand();
         return;
       }
       const inInput = ["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName);
@@ -3917,6 +4698,12 @@
       if (e.key === "F11") {
         e.preventDefault();
         if (invoke) invoke("toggle_fullscreen").catch(() => {});
+        return;
+      }
+
+      if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "p") {
+        e.preventDefault();
+        openGoToPalette();
         return;
       }
 
@@ -3947,6 +4734,12 @@
       if (state.view === "viewer" && !inInput && !e.ctrlKey && !e.altKey && !e.metaKey) {
         const kind = state.viewerDesc?.kind;
         const keyLow = e.key.toLowerCase();
+
+        if (keyLow === "p") {
+          e.preventDefault();
+          toggleAlwaysOnTop();
+          return;
+        }
 
         if (e.key === "Escape") {
           if (kind === "pdf" && state.viewerPdf.searchOpen) { e.preventDefault(); togglePdfSearch(false); return; }
@@ -4112,20 +4905,19 @@
 
       if (state.view !== "files") return;
 
-      if (e.ctrlKey && e.key.toLowerCase() === "t") {
+      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "t") {
+        e.preventDefault();
+        reopenClosedTab();
+        return;
+      }
+      if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "t") {
         e.preventDefault();
         $("fx-tab-add").click();
         return;
       }
       if (e.ctrlKey && e.key.toLowerCase() === "w") {
         e.preventDefault();
-        if (state.tabs.length > 1) {
-          const curId = state.activeTabId;
-          const idx = state.tabs.findIndex((t) => t.id === curId);
-          state.tabs.splice(idx, 1);
-          state.activeTabId = state.tabs[Math.max(0, idx - 1)].id;
-          syncActiveTabUI();
-        }
+        closeTabById(state.activeTabId);
         return;
       }
       if (e.ctrlKey && e.key.toLowerCase() === "l") {
@@ -4168,6 +4960,8 @@
       if (e.key === "Delete") { e.preventDefault(); actionTrashSelected(); return; }
       if (e.key === " ") { e.preventDefault(); toggleQuickLook(); return; }
       if (e.ctrlKey && e.key.toLowerCase() === "c") { e.preventDefault(); actionCopySelected(); return; }
+      if (e.ctrlKey && e.key.toLowerCase() === "d") { e.preventDefault(); actionDuplicateSelected(); return; }
+      if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "z") { e.preventDefault(); actionUndoLast(); return; }
       if (e.ctrlKey && e.key.toLowerCase() === "a") {
         e.preventDefault();
         tab.selected = new Set(tab.filtered.map((x) => x.full_path));
@@ -4262,12 +5056,25 @@
     togglePdfThumbs,
     runPdfSearch,
     exportCurrentPdfPage,
+    openGoToPalette,
+    closeGoToPalette,
+    openShortcutsModal,
+    openBatchRenameModal,
+    applyBatchRename,
+    actionDuplicateSelected,
+    actionUndoLast,
+    reopenClosedTab,
+    toggleAlwaysOnTop,
+    toggleDirsFirst,
+    toggleColorIcons,
+    revealFileInExplorerTab,
     runDeepSearch: (q) => runDeepSearch(activeTab(), q),
     invoke: (cmd, args) => invoke(cmd, args),
   };
 
   applyTheme(state.theme);
   applyRailState();
+  applyExplorerPrefs();
   bindEvents();
   bootFast();
 })();

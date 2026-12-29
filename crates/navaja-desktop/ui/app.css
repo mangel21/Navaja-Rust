@@ -385,6 +385,7 @@ html, body {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex: 0 0 auto;
 }
 .tb-btn {
   height: 24px;
@@ -395,6 +396,8 @@ html, body {
   color: var(--fg-2);
   font: 500 12px/1 "Barlow", sans-serif;
   cursor: pointer;
+  white-space: nowrap;
+  flex: 0 0 auto;
 }
 .tb-btn:hover { background: var(--raise); color: var(--fg); }
 .tb-btn[aria-pressed="true"] { background: var(--paper); border-color: var(--paper); color: var(--ink); }
@@ -1370,15 +1373,84 @@ html, body {
 .fx-cell.num { text-align: right; color: var(--fg-2); font-size: 12.5px; }
 .fx-cell.folder-cell { color: var(--fg-3); font-size: 12px; }
 
-.fx-ico { flex: 0 0 auto; width: 16px; height: 16px; color: var(--k-file); }
+.fx-ico { flex: 0 0 auto; width: 16px; height: 16px; color: var(--fg-3); }
 .fx-ico.k-dir { color: var(--k-dir); }
-.fx-ico.k-image { color: var(--k-image); }
-.fx-ico.k-video { color: var(--k-video); }
-.fx-ico.k-audio { color: var(--k-audio); }
-.fx-ico.k-pdf { color: var(--k-pdf); }
-.fx-ico.k-document { color: var(--k-doc); }
-.fx-ico.k-data { color: var(--k-data); }
-.fx-ico.k-model3d { color: var(--k-model3d); }
+.fx-ico-real {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+  display: block;
+  flex: 0 0 auto;
+  pointer-events: none;
+}
+.fx-shell[data-color-icons="true"] .fx-ico.k-image { color: var(--k-image); }
+.fx-shell[data-color-icons="true"] .fx-ico.k-video { color: var(--k-video); }
+.fx-shell[data-color-icons="true"] .fx-ico.k-audio { color: var(--k-audio); }
+.fx-shell[data-color-icons="true"] .fx-ico.k-pdf { color: var(--k-pdf); }
+.fx-shell[data-color-icons="true"] .fx-ico.k-document { color: var(--k-doc); }
+.fx-shell[data-color-icons="true"] .fx-ico.k-data { color: var(--k-data); }
+.fx-shell[data-color-icons="true"] .fx-ico.k-model3d { color: var(--k-model3d); }
+
+.fx-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+  cursor: grab;
+}
+.fx-drag-handle:active { cursor: grabbing; }
+
+.fx-group-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 18px;
+  background: var(--rail);
+  border-bottom: 1px solid var(--line);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--fg-3);
+}
+.fx-group-count {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 10.5px;
+  color: var(--fg-3);
+  opacity: 0.85;
+}
+
+.fx-rubberband {
+  position: absolute;
+  pointer-events: none;
+  z-index: 18;
+  border: 1px solid rgba(242, 242, 239, 0.55);
+  border-color: color-mix(in srgb, var(--paper) 55%, transparent);
+  background: rgba(242, 242, 239, 0.07);
+  background: color-mix(in srgb, var(--paper) 7%, transparent);
+  border-radius: 2px;
+}
+.fx-rubberband[hidden] { display: none; }
+
+.btn-foot-toggle {
+  height: 22px;
+  padding: 0 8px;
+  background: transparent;
+  border: 1px solid var(--line-2);
+  border-radius: 4px;
+  color: var(--fg-3);
+  font: 500 11.5px/1 "Barlow", sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn-foot-toggle:hover { background: var(--raise); color: var(--fg); }
+.btn-foot-toggle[aria-pressed="true"] {
+  background: var(--raise-2);
+  border-color: var(--line-3);
+  color: var(--fg);
+}
 
 .fx-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fx-row.is-dir .fx-name-text { font-weight: 500; color: var(--fg); }
@@ -2065,3 +2137,200 @@ html, body {
 }
 .notice-banner[hidden] { display: none; }
 .notice-banner strong { color: var(--fg); display: block; margin-bottom: 3px; }
+
+/* ========= PALETA «IR A CARPETA» (Ctrl+P), RENOMBRADO EN LOTE (F2) Y ATAJOS (F1) ========= */
+.palette-backdrop {
+  position: fixed;
+  inset: 0;
+  background: var(--scrim);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 64px;
+  z-index: 75;
+}
+.palette-backdrop[hidden] { display: none; }
+
+.palette-sheet {
+  width: min(580px, 92vw);
+  max-height: min(460px, 74vh);
+  background: var(--panel);
+  border: 1px solid var(--line-3);
+  border-radius: var(--radius);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.palette-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.palette-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font-size: 13.5px;
+  outline: none;
+  user-select: text;
+}
+
+.palette-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px;
+  overflow-y: auto;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.palette-item {
+  width: 100%;
+  padding: 7px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: var(--fg-2);
+  text-align: left;
+  cursor: pointer;
+}
+.palette-item:hover { background: var(--raise); color: var(--fg); }
+.palette-item.active {
+  background: var(--raise-2);
+  border-color: var(--line-2);
+  color: var(--fg);
+}
+.palette-item-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+.palette-item-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.palette-item-path {
+  font-size: 11.5px;
+  color: var(--fg-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.palette-kind {
+  font-size: 10.5px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 2px 6px;
+  border: 1px solid var(--line-2);
+  border-radius: 3px;
+  color: var(--fg-3);
+  flex: 0 0 auto;
+}
+
+.palette-foot {
+  padding: 6px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--rail);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+}
+
+/* Modal renombrado en lote */
+.modal-wide {
+  width: min(640px, 94vw);
+  max-height: 82vh;
+}
+.br-tokens {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.br-errors {
+  padding: 8px 10px;
+  border: 1px solid var(--err);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--err);
+  font-size: 12px;
+  line-height: 1.35;
+}
+.br-errors[hidden] { display: none; }
+.br-preview-wrap {
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--bg);
+}
+.br-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.br-table th, .br-table td {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  word-break: break-all;
+}
+.br-table th {
+  position: sticky;
+  top: 0;
+  background: var(--panel);
+  color: var(--fg-3);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.br-table td.br-arrow { width: 24px; text-align: center; color: var(--fg-3); }
+.br-table tr.br-row-err td { color: var(--err); }
+.br-table tr.br-row-same td { color: var(--fg-3); }
+
+/* Hoja de atajos (F1) */
+.modal-shortcuts {
+  width: min(740px, 94vw);
+  max-height: 84vh;
+  overflow-y: auto;
+}
+.shortcuts-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+}
+.shortcuts-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sc-list {
+  margin: 0;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 12px;
+  align-items: center;
+  font-size: 12.5px;
+}
+.sc-list dt { white-space: nowrap; }
+.sc-list dd { margin: 0; color: var(--fg-2); }

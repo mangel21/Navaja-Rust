@@ -130,6 +130,8 @@ const PLAN_CACHE_CAP: usize = 64;
 const URL_CACHE_CAP: usize = 128;
 const PDF_PAGE_CACHE_CAP: usize = 48;
 
+pub type ShellIconProvider = Arc<dyn Fn(&Path, i32) -> Option<Arc<Vec<u8>>> + Send + Sync>;
+
 #[derive(Default)]
 struct ServerRegistry {
     resources: HashMap<String, ResourceEntry>,
@@ -141,6 +143,8 @@ struct ServerRegistry {
     pdf_page_order: VecDeque<PdfPageCacheKey>,
     plan_by_version: HashMap<VersionKey, PlaybackAnalysis>,
     plan_order: VecDeque<VersionKey>,
+    shell_icon_route: String,
+    shell_icon_provider: Option<ShellIconProvider>,
 }
 
 fn random_id() -> io::Result<String> {
@@ -324,7 +328,9 @@ impl MediaServer {
         let server = Arc::new(Server::http(("127.0.0.1", 0)).map_err(io::Error::other)?);
         let addr = server.server_addr().to_ip().unwrap();
         let token = random_id()?;
-        let reg = Arc::new(RwLock::new(ServerRegistry::default()));
+        let mut initial_reg = ServerRegistry::default();
+        initial_reg.shell_icon_route = format!("/shell-icon/{token}");
+        let reg = Arc::new(RwLock::new(initial_reg));
         let stopped = Arc::new(AtomicBool::new(false));
         let workers = (0..4)
             .map(|_| {
@@ -512,6 +518,14 @@ impl MediaServer {
         Ok(url)
     }
 
+    pub fn set_shell_icon_provider(&self, provider: ShellIconProvider) {
+        self.reg.write().unwrap().shell_icon_provider = Some(provider);
+    }
+
+    pub fn shell_icon_base_url(&self) -> String {
+        format!("http://{}/shell-icon/{}", self.addr, self.token)
+    }
+
     pub fn cached_plan(&self, key: &VersionKey) -> Option<PlaybackAnalysis> {
         self.reg.read().unwrap().plan_by_version.get(key).cloned()
     }
@@ -620,6 +634,38 @@ fn spawn_transcode_stream(path: &Path, mode: TranscodeMode) -> io::Result<std::p
     cmd.stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
 }
 
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        if bytes[i] == b'+' {
+            out.push(b' ');
+        } else {
+            out.push(bytes[i]);
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
 fn serve(req: Request, reg: &RwLock<ServerRegistry>) -> io::Result<()> {
     if *req.method() == Method::Options {
         let headers = vec![
@@ -644,6 +690,52 @@ fn serve(req: Request, reg: &RwLock<ServerRegistry>) -> io::Result<()> {
         return req.respond(Response::empty(405));
     }
     let (clean_url, query_str) = req.url().split_once('?').unwrap_or((req.url(), ""));
+    let icon_provider = {
+        let guard = reg.read().unwrap();
+        if clean_url == guard.shell_icon_route {
+            guard.shell_icon_provider.clone()
+        } else {
+            None
+        }
+    };
+    if let Some(provider) = icon_provider {
+        let mut target_path = String::new();
+        let mut size_px: i32 = 32;
+        for pair in query_str.split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                if k == "path" {
+                    target_path = percent_decode(v);
+                } else if k == "size"
+                    && let Ok(sz) = v.parse::<i32>()
+                {
+                    size_px = sz.clamp(16, 128);
+                }
+            }
+        }
+        if target_path.is_empty() {
+            return req.respond(Response::empty(400));
+        }
+        let Some(png) = provider(Path::new(&target_path), size_px) else {
+            return req.respond(Response::empty(404));
+        };
+        let headers = vec![
+            header("Cache-Control", "private, max-age=3600"),
+            header("Content-Type", "image/png"),
+            header("Access-Control-Allow-Origin", "*"),
+        ];
+        let len = png.len();
+        return req.respond(
+            Response::new(
+                StatusCode(200),
+                headers,
+                io::Cursor::new(png.as_ref().clone()),
+                Some(len),
+                None,
+            )
+            .with_chunked_threshold(usize::MAX),
+        );
+    }
+
     let entry = reg.read().unwrap().resources.get(clean_url).cloned();
     let Some(entry) = entry else {
         return req.respond(Response::empty(404));

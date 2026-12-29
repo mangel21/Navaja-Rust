@@ -4,6 +4,18 @@ Reescritura nativa en **Rust** (`x86_64-pc-windows-msvc`) de **Navaja**: explora
 
 Consulta [ARCHITECTURE.md](ARCHITECTURE.md) para el diseño completo y [`skills/navaja/SKILL.md`](skills/navaja/SKILL.md) para la skill lista para agentes.
 
+## Novedades en v0.9 (Explorador nivel File Pilot, `DoDragDrop`, iconos reales del Shell y ventanas flotantes)
+
+- **Integración nativa Win32 Shell y DWM (`crates/navaja-desktop/src/win_shell.rs`, cero dependencias externas):**
+  - **Iconos reales del Shell (`IShellItemImageFactory`):** extrae iconos nativos de `.exe`, `.lnk`, `.msi`, `.url` e `.ico` a PNG en memoria (`32×32`) servidos en `/shell-icon/<token>?path=...` con caché LRU (256 entradas) y bloqueo previo para OneDrive `CLOUD_ONLY`.
+  - **Arrastre nativo hacia fuera (`DoDragDrop`):** usa `SHCreateShellItemArrayFromIDLists` + `BindToHandler(BHID_DataObject)` + `IDropSource` COM en el hilo STA para arrastrar archivos desde Navaja hacia Explorer, navegador o cualquier app de Windows (evitando re-soltarse encima con `dropped_by_us`).
+  - **Ventana fijada siempre delante (`P`):** `SetWindowPos` (`HWND_TOPMOST` / `HWND_NOTOPMOST`) sobre el mismo `HWND` sin recrear la ventana.
+  - **Barra de título Windows 11 (`DWMWA_CAPTION_COLOR`):** sincroniza el color real de la barra de título con los 4 temas monocromos (`Negro`, `Grafito`, `Claro`, `Crema`).
+- **Explorador productivo nivel File Pilot (`crates/navaja-fs/src/explorer.rs` + `ui/`):**
+  - **Renombrado en lote (`F2`):** tokens `{nombre}`, `{ext}`, `{n}`, `{n:02}`..`{n:04}`, `{n+K}`, `{carpeta}`, vista previa con validación de nombres reservados de Windows (`CON`, etc.) y renombrado **atómico en dos fases** (permite intercambios circulares con reversión ante fallo).
+  - **Deshacer seguro (`Ctrl+Z`):** pila de hasta 50 acciones (`Rename`, `Move`, `CreateDir`) verificando no sobrescribir archivos ajenos ni borrar carpetas no vacías.
+  - **Duplicar (`Ctrl+D`), selección por recuadro (*rubber band*), paleta «Ir a carpeta» (`Ctrl+P`), hoja de atajos (`F1`), reabrir pestaña cerrada (`Ctrl+Mayús+T`), separadores por fecha (`Hoy`, `Ayer`, `Esta semana`, `Este mes`, `Anterior`), conmutadores «Carpetas primero» e «Iconos en color» y barra superior fija de 34 px con «Fijar (`P`)», «Mostrar en la carpeta» y «Volver a Navaja».**
+
 ## Novedades en v0.8 (lector de PDF 100 % Rust puro con `hayro`, motor de datos/documentos/ZIP y Convertir completo)
 
 - **Lector de PDF integrado sin dependencias externas (`crates/navaja-pdf` con `hayro 0.10` + `lopdf` + caché HTTP LRU en `navaja-media`):**
@@ -79,7 +91,7 @@ cargo test --workspace --lib --bins --tests
 cargo build --release --workspace
 ```
 
-**51/51 pruebas en verde** (0 fallos), `--smoke` de escritorio en verde (`"ok": true`, v0.8.0) y **suite de regresiones gráficas v0.8 en verde** (`scripts/test_v04_regressions.py`, incluyendo arranque nativo previo a WebView2 con Media Foundation H.264, EXIF 6, visor Zeiger 128×/cuentagotas, audio nativo, lector PDF `hayro` en vivo e Inicio rápido autenticado).
+**59/59 pruebas en verde** (0 fallos), `--smoke` de escritorio en verde (`"ok": true`, v0.9.0) y **suite de regresiones gráficas v0.9 en verde** (`scripts/test_v04_regressions.py`, incluyendo arranque nativo previo a WebView2 con Media Foundation H.264, EXIF 6, visor Zeiger 128×/cuentagotas, audio nativo, lector PDF `hayro`, Explorador File Pilot con `F2`/`Ctrl+Z`/`Ctrl+P`/`F1`/`/shell-icon`/`WS_EX_TOPMOST` en vivo e Inicio rápido autenticado).
 
 ## Uso de la CLI (`navaja.exe`)
 

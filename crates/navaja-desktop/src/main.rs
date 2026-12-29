@@ -6,9 +6,11 @@ use navaja_convert::{
 };
 use navaja_core::{Kind, ext_of, human_size, kind_of, unique_path};
 use navaja_fs::{
-    DriveInfo, Entry, F_CLOUD, F_DIR, QuickPlace, Sort, create_folder, is_cloud_only, list_dir,
-    list_drives, open_default, quick_places, rename_entry, reveal_in_explorer, search_dir,
-    sha256_file, sort_entries, trash_paths,
+    BatchRenamePlan, BatchRenameResult, DriveInfo, DuplicateFilesResult, Entry, F_CLOUD, F_DIR,
+    MoveStep, QuickPlace, Sort, UndoAction, UndoOutcome, UndoStack, create_folder, is_cloud_only,
+    list_dir, list_drives, move_entries, open_default, quick_places, rename_entry,
+    reveal_in_explorer, search_dir, sha256_file, sort_entries, sort_entries_with_options,
+    trash_paths,
 };
 use navaja_image::{
     Options as ImageOptions, TARGETS as IMAGE_TARGETS, convert_batch, parse_background,
@@ -26,9 +28,10 @@ use navaja_video::{
     copy_files_to_clipboard, plan_limit, presets_catalog, probe_video, shrink_batch,
     video_capabilities,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     env,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
@@ -45,6 +48,7 @@ use tauri::{DragDropEvent, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, W
 mod instance;
 #[cfg(windows)]
 mod startup;
+mod win_shell;
 
 #[derive(Default, Serialize)]
 struct EarlyInput {
@@ -83,15 +87,27 @@ struct AppState {
     frontend_ready: Arc<AtomicBool>,
     early_drag_active: Arc<AtomicBool>,
     pending_early_drops: Arc<Mutex<Vec<String>>>,
+    dropped_by_us: Arc<AtomicBool>,
+    dropped_by_us_until: Arc<Mutex<Option<Instant>>>,
+    undo_stack: Arc<Mutex<UndoStack>>,
+    always_on_top: Arc<Mutex<HashMap<String, bool>>>,
     delay_list_ms: u64,
     muted: bool,
     next_viewer_id: Arc<AtomicUsize>,
 }
 
+fn start_media_server_with_icons() -> Option<Arc<MediaServer>> {
+    let srv = MediaServer::start().ok().map(Arc::new)?;
+    srv.set_shell_icon_provider(Arc::new(|p: &Path, sz: i32| {
+        win_shell::get_shell_icon_png(p, sz)
+    }));
+    Some(srv)
+}
+
 impl AppState {
     fn ensure_media(&self) -> Option<Arc<MediaServer>> {
         self.media
-            .get_or_init(|| MediaServer::start().ok().map(Arc::new))
+            .get_or_init(start_media_server_with_icons)
             .clone()
     }
 }
@@ -337,6 +353,7 @@ struct FastBootInfo {
     muted: bool,
     initial_open: Option<String>,
     initial_descriptor: Option<MediaDescriptor>,
+    shell_icon_base_url: Option<String>,
     early_drag_active: bool,
     pending_early_drops: Vec<String>,
 }
@@ -375,6 +392,7 @@ struct WindowMetrics {
     hwnd: u64,
     is_fullscreen: bool,
     is_visible: bool,
+    is_always_on_top: bool,
     hidden_in_tray: bool,
     tray_mode: bool,
     outer_x: i32,
@@ -486,6 +504,7 @@ fn read_text_snippet(path: &Path, max_bytes: usize) -> Option<(String, bool)> {
 fn cmd_list_directory(
     path: String,
     sort: Option<String>,
+    dirs_first: Option<bool>,
     delay_ms: u64,
 ) -> Result<ListDirResponse, String> {
     let start = Instant::now();
@@ -500,7 +519,11 @@ fn cmd_list_directory(
     let canonical = std::path::absolute(&dir).unwrap_or(dir);
     let mut entries =
         list_dir(&canonical).map_err(|e| format!("No se pudo leer la carpeta: {e}"))?;
-    sort_entries(&mut entries, parse_sort(sort.as_deref()));
+    sort_entries_with_options(
+        &mut entries,
+        parse_sort(sort.as_deref()),
+        dirs_first.unwrap_or(true),
+    );
 
     let parent = canonical.parent().map(|p| p.to_string_lossy().into_owned());
     let base_str = canonical.to_string_lossy().into_owned();
@@ -1308,11 +1331,19 @@ fn cmd_system_status() -> SystemStatus {
 fn metrics_of(window: &tauri::WebviewWindow, state: &AppState) -> WindowMetrics {
     let pos = window.outer_position().ok();
     let size = window.outer_size().ok();
+    let is_always_on_top = state
+        .always_on_top
+        .lock()
+        .unwrap()
+        .get(window.label())
+        .copied()
+        .unwrap_or(false);
     WindowMetrics {
         label: window.label().to_owned(),
         hwnd: window_hwnd_u64(window),
         is_fullscreen: window.is_fullscreen().unwrap_or(false),
         is_visible: window.is_visible().unwrap_or(false),
+        is_always_on_top,
         hidden_in_tray: state.hidden_in_tray.load(Ordering::Acquire),
         tray_mode: state.tray_mode.load(Ordering::Acquire),
         outer_x: pos.map(|p| p.x).unwrap_or(0),
@@ -1355,6 +1386,10 @@ fn fast_boot_info(
         None
     };
 
+    let shell_icon_base_url = state
+        .ensure_media()
+        .map(|srv| srv.shell_icon_base_url());
+
     Ok(FastBootInfo {
         preloaded: state.preloaded && is_main,
         native_panel: cfg!(windows) && is_main && !state.preloaded,
@@ -1378,6 +1413,7 @@ fn fast_boot_info(
         muted: state.muted,
         initial_open,
         initial_descriptor,
+        shell_icon_base_url,
         early_drag_active: state.early_drag_active.load(Ordering::Acquire),
         pending_early_drops,
     })
@@ -1624,6 +1660,10 @@ async fn open_viewer_window(
     }
     let win = builder.build().map_err(|e| e.to_string())?;
     let hwnd = window_hwnd_u64(&win);
+    #[cfg(windows)]
+    if let Ok(raw) = win.hwnd() {
+        win_shell::apply_dwm_theme_hwnd(raw.0 as isize, "negro");
+    }
     Ok(ViewerWindowInfo {
         label,
         hwnd,
@@ -1715,10 +1755,11 @@ fn list_open_windows(app: tauri::AppHandle) -> Vec<String> {
 async fn list_directory(
     path: String,
     sort: Option<String>,
+    dirs_first: Option<bool>,
     state: tauri::State<'_, AppState>,
 ) -> Result<ListDirResponse, String> {
     let delay = state.delay_list_ms;
-    tauri::async_runtime::spawn_blocking(move || cmd_list_directory(path, sort, delay))
+    tauri::async_runtime::spawn_blocking(move || cmd_list_directory(path, sort, dirs_first, delay))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -1760,10 +1801,121 @@ async fn quick_look(
 }
 
 #[tauri::command]
-async fn rename_file(path: String, new_name: String) -> Result<String, String> {
+async fn rename_file(
+    path: String,
+    new_name: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<String, String> {
+    let undo = state.undo_stack.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        rename_entry(Path::new(path.trim()), new_name.trim())
-            .map(|p| p.to_string_lossy().into_owned())
+        let old_path = PathBuf::from(path.trim());
+        let new_path = rename_entry(&old_path, new_name.trim()).map_err(|e| e.to_string())?;
+        undo.lock().unwrap().push(UndoAction::Rename {
+            pairs: vec![(old_path, new_path.clone())],
+        });
+        Ok(new_path.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn create_directory(
+    parent: String,
+    name: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<String, String> {
+    let undo = state.undo_stack.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let created = create_folder(Path::new(parent.trim()), name.trim()).map_err(|e| e.to_string())?;
+        undo.lock().unwrap().push(UndoAction::CreateDir {
+            path: created.clone(),
+        });
+        Ok(created.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn batch_rename_plan(
+    paths: Vec<String>,
+    template: String,
+) -> Result<BatchRenamePlan, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let bufs: Vec<PathBuf> = paths.into_iter().map(|s| PathBuf::from(s.trim())).collect();
+        Ok(navaja_fs::batch_rename_plan(&bufs, &template))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn batch_rename_apply(
+    paths: Vec<String>,
+    template: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<BatchRenameResult, String> {
+    let undo = state.undo_stack.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let bufs: Vec<PathBuf> = paths.into_iter().map(|s| PathBuf::from(s.trim())).collect();
+        let res = navaja_fs::batch_rename_apply(&bufs, &template).map_err(|e| e.to_string())?;
+        if !res.renamed.is_empty() {
+            let pairs = res
+                .renamed
+                .iter()
+                .map(|(a, b)| (PathBuf::from(a), PathBuf::from(b)))
+                .collect();
+            undo.lock().unwrap().push(UndoAction::Rename { pairs });
+        }
+        Ok(res)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn duplicate_files(paths: Vec<String>) -> Result<DuplicateFilesResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let bufs: Vec<PathBuf> = paths.into_iter().map(|s| PathBuf::from(s.trim())).collect();
+        navaja_fs::duplicate_files(&bufs).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn move_files(
+    paths: Vec<String>,
+    dest_dir: String,
+    overwrite: Option<bool>,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<MoveStep>, String> {
+    let undo = state.undo_stack.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let bufs: Vec<PathBuf> = paths.into_iter().map(|s| PathBuf::from(s.trim())).collect();
+        let steps = move_entries(&bufs, Path::new(dest_dir.trim()), overwrite.unwrap_or(false), false)
+            .map_err(|e| e.to_string())?;
+        if !steps.is_empty() {
+            let pairs = steps
+                .iter()
+                .map(|s| (PathBuf::from(&s.from), PathBuf::from(&s.to)))
+                .collect();
+            undo.lock().unwrap().push(UndoAction::Move { pairs });
+        }
+        Ok(steps)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn undo_last_action(state: tauri::State<'_, AppState>) -> Result<UndoOutcome, String> {
+    let undo = state.undo_stack.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        undo.lock()
+            .unwrap()
+            .undo_last()
             .map_err(|e| e.to_string())
     })
     .await
@@ -1771,14 +1923,182 @@ async fn rename_file(path: String, new_name: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-async fn create_directory(parent: String, name: String) -> Result<String, String> {
+async fn get_shell_icon(
+    path: String,
+    size: Option<i32>,
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<String>, String> {
+    let media = state.ensure_media();
     tauri::async_runtime::spawn_blocking(move || {
-        create_folder(Path::new(parent.trim()), name.trim())
-            .map(|p| p.to_string_lossy().into_owned())
-            .map_err(|e| e.to_string())
+        let sz = size.unwrap_or(32).clamp(16, 128);
+        let p = Path::new(path.trim());
+        if win_shell::get_shell_icon_png(p, sz).is_none() {
+            return Ok(None);
+        }
+        let Some(srv) = media else {
+            return Ok(None);
+        };
+        let url = format!(
+            "{}?path={}&size={sz}",
+            srv.shell_icon_base_url(),
+            url_encode_query(path.trim())
+        );
+        Ok(Some(url))
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn start_drag_out(
+    paths: Vec<String>,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<bool, String> {
+    let bufs: Vec<PathBuf> = paths
+        .into_iter()
+        .map(|s| PathBuf::from(s.trim()))
+        .filter(|p| p.exists())
+        .collect();
+    if bufs.is_empty() {
+        return Ok(false);
+    }
+    let dropped_by_us = state.dropped_by_us.clone();
+    let dropped_until = state.dropped_by_us_until.clone();
+    dropped_by_us.store(true, Ordering::Release);
+    *dropped_until.lock().unwrap() = Some(Instant::now() + Duration::from_secs(120));
+
+    let (tx, rx) = std::sync::mpsc::channel::<bool>();
+    let run_res = app.run_on_main_thread(move || {
+        let ok = win_shell::start_drag_out_files(&bufs);
+        let _ = tx.send(ok);
+    });
+    if let Err(e) = run_res {
+        dropped_by_us.store(false, Ordering::Release);
+        *dropped_until.lock().unwrap() = None;
+        return Err(e.to_string());
+    }
+
+    let ok = tauri::async_runtime::spawn_blocking(move || rx.recv().unwrap_or(false))
+        .await
+        .unwrap_or(false);
+    dropped_by_us.store(false, Ordering::Release);
+    *dropped_until.lock().unwrap() = Some(Instant::now() + Duration::from_millis(400));
+    Ok(ok)
+}
+
+#[tauri::command]
+fn set_always_on_top(
+    pinned: bool,
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppState>,
+) -> Result<WindowMetrics, String> {
+    #[cfg(windows)]
+    {
+        let raw = window.hwnd().map_err(|e| e.to_string())?;
+        if !win_shell::set_always_on_top_hwnd(raw.0 as isize, pinned) {
+            return Err("No se pudo actualizar el estado fijado de la ventana.".into());
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        window
+            .set_always_on_top(pinned)
+            .map_err(|e| e.to_string())?;
+    }
+    state
+        .always_on_top
+        .lock()
+        .unwrap()
+        .insert(window.label().to_owned(), pinned);
+    Ok(metrics_of(&window, &state))
+}
+
+#[tauri::command]
+fn show_in_main_explorer(path: String, app: tauri::AppHandle) -> Result<(), String> {
+    instance::show(&app, None);
+    if let Some(main_win) = app.get_window("main") {
+        let _ = main_win.emit_to("main", "navaja-reveal-in-explorer", path);
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RecentDirEntry {
+    path: String,
+    visits: u32,
+    last_ts: u64,
+}
+
+fn recent_dirs_file() -> Option<PathBuf> {
+    if let Some(home) = env::var_os("NAVAJA_HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(home).join("recent_dirs.json"));
+    }
+    if let Some(local) = env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(local).join("Navaja").join("recent_dirs.json"));
+    }
+    None
+}
+
+fn read_recent_dirs_disk() -> Vec<RecentDirEntry> {
+    let Some(file) = recent_dirs_file() else {
+        return Vec::new();
+    };
+    let Ok(raw) = fs::read_to_string(file) else {
+        return Vec::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn write_recent_dirs_disk(items: &[RecentDirEntry]) {
+    let Some(file) = recent_dirs_file() else {
+        return;
+    };
+    if let Some(parent) = file.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(items) {
+        let _ = fs::write(file, json);
+    }
+}
+
+#[tauri::command]
+async fn load_recent_dirs() -> Result<Vec<RecentDirEntry>, String> {
+    tauri::async_runtime::spawn_blocking(read_recent_dirs_disk)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn record_recent_dir(path: String) -> Result<Vec<RecentDirEntry>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let clean = path.trim();
+        if clean.is_empty() {
+            return read_recent_dirs_disk();
+        }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let mut items = read_recent_dirs_disk();
+        if let Some(existing) = items.iter_mut().find(|e| e.path.eq_ignore_ascii_case(clean)) {
+            existing.visits = existing.visits.saturating_add(1);
+            existing.last_ts = now;
+            existing.path = clean.to_owned();
+        } else {
+            items.push(RecentDirEntry {
+                path: clean.to_owned(),
+                visits: 1,
+                last_ts: now,
+            });
+        }
+        items.sort_by(|a, b| b.last_ts.cmp(&a.last_ts).then_with(|| b.visits.cmp(&a.visits)));
+        items.truncate(40);
+        write_recent_dirs_disk(&items);
+        items
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1973,6 +2293,10 @@ async fn set_window_theme(theme: String, window: tauri::Window) -> Result<(), St
         _ => tauri::Theme::Dark,
     };
     let _ = window.set_theme(Some(target));
+    #[cfg(windows)]
+    if let Ok(raw) = window.hwnd() {
+        win_shell::apply_dwm_theme_hwnd(raw.0 as isize, &theme);
+    }
     Ok(())
 }
 
@@ -2048,7 +2372,7 @@ fn run_smoke() -> Result<Value, String> {
         .save(&png)
         .map_err(|e| e.to_string())?;
 
-    let listed = cmd_list_directory(tmp.path().to_string_lossy().into_owned(), None, 0)?;
+    let listed = cmd_list_directory(tmp.path().to_string_lossy().into_owned(), None, Some(true), 0)?;
     if listed.total < 2 {
         return Err("list_directory devolvió menos entradas de las esperadas.".into());
     }
@@ -2306,7 +2630,7 @@ fn main() -> ExitCode {
     let ready = descriptor.clone();
     let path = initial_open.clone();
     std::thread::spawn(move || {
-        let server = media_bg.get_or_init(|| MediaServer::start().ok().map(Arc::new));
+        let server = media_bg.get_or_init(start_media_server_with_icons);
         if let (Some(srv), Some(path)) = (server, path) {
             ready.get_or_init(|| srv.describe(Path::new(&path)).ok());
         }
@@ -2318,6 +2642,8 @@ fn main() -> ExitCode {
         .filter(|_| !preloaded)
         .map(startup::prepare);
     let open_for_setup = initial_open.clone();
+    let dropped_by_us = Arc::new(AtomicBool::new(false));
+    let dropped_by_us_until = Arc::new(Mutex::new(None::<Instant>));
     let state = AppState {
         descriptor,
         preloaded,
@@ -2328,6 +2654,10 @@ fn main() -> ExitCode {
         frontend_ready: frontend_ready.clone(),
         early_drag_active: early_drag_active.clone(),
         pending_early_drops: pending_early_drops.clone(),
+        dropped_by_us: dropped_by_us.clone(),
+        dropped_by_us_until: dropped_by_us_until.clone(),
+        undo_stack: Arc::new(Mutex::new(UndoStack::new())),
+        always_on_top: Arc::new(Mutex::new(HashMap::new())),
         delay_list_ms,
         muted,
         next_viewer_id: Arc::new(AtomicUsize::new(0)),
@@ -2357,6 +2687,10 @@ fn main() -> ExitCode {
                 .background_color(dark)
                 .theme(Some(tauri::Theme::Dark))
                 .build()?;
+            #[cfg(windows)]
+            if let Ok(raw) = win.hwnd() {
+                win_shell::apply_dwm_theme_hwnd(raw.0 as isize, "negro");
+            }
             mark_timing("ventana creada");
             if let Some(listener) = listener {
                 instance::tray(app)?;
@@ -2386,6 +2720,14 @@ fn main() -> ExitCode {
         })
         .on_webview_event(move |webview, event| {
             let window = webview.window();
+            let own_drag = dropped_by_us.load(Ordering::Acquire)
+                || dropped_by_us_until
+                    .lock()
+                    .unwrap()
+                    .is_some_and(|until| Instant::now() < until);
+            if own_drag {
+                return;
+            }
             match event {
                 tauri::WebviewEvent::DragDrop(DragDropEvent::Enter { .. }) => {
                     if window.label() == "main" && !frontend_ready.load(Ordering::Acquire) {
@@ -2461,6 +2803,17 @@ fn main() -> ExitCode {
             quick_look,
             rename_file,
             create_directory,
+            batch_rename_plan,
+            batch_rename_apply,
+            duplicate_files,
+            move_files,
+            undo_last_action,
+            get_shell_icon,
+            start_drag_out,
+            set_always_on_top,
+            show_in_main_explorer,
+            load_recent_dirs,
+            record_recent_dir,
             trash_files,
             open_file_default,
             reveal_file,
