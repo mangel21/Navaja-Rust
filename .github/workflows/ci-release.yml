@@ -11,6 +11,15 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Evita generar PDBs enormes en pruebas y reduce el tamano de rust-cache (~1.3 GB -> ~400 MB).
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
 jobs:
   build-and-test:
     runs-on: windows-latest
@@ -22,11 +31,19 @@ jobs:
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "navaja-rust-ci-v2"
 
       - name: Run unit tests
         run: cargo test --workspace --lib --bins --tests
 
       - name: Build release binaries
+        env:
+          # En tags v* y workflow_dispatch se usa el [profile.release] integro de Cargo.toml (lto=fat, codegen-units=1).
+          # En PRs se evita fat-LTO (311 s -> ~45 s) manteniendo opt-level=3, strip=true y todas las validaciones;
+          # en push a main se usa LTO thin + 16 unidades.
+          CARGO_PROFILE_RELEASE_LTO: ${{ (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && 'fat' || (github.event_name == 'pull_request' && 'off' || 'thin') }}
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && '1' || '16' }}
         run: cargo build --release --workspace
 
       - name: Smoke test desktop binary
@@ -43,12 +60,16 @@ jobs:
           New-Item -ItemType Directory -Path dist -Force | Out-Null
           Copy-Item target\release\navaja.exe dist\
           Copy-Item target\release\navaja-desktop.exe dist\
-          $vcDll = Get-ChildItem "C:\Program Files\Microsoft Visual Studio" -Recurse -Filter vcruntime140.dll -ErrorAction SilentlyContinue |
-            Where-Object { $_.FullName -match '\\x64\\Microsoft\.VC14\d\.CRT\\' } |
-            Select-Object -First 1
-          if (-not $vcDll) { $vcDll = Get-Item "C:\Windows\System32\vcruntime140.dll" -ErrorAction SilentlyContinue }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcDll = $null
+          if (Test-Path -LiteralPath $vswhere) {
+            $vcDll = & $vswhere -latest -products * -find 'VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\vcruntime140.dll' | Sort-Object -Descending | Select-Object -First 1
+          }
+          if (-not $vcDll -and (Test-Path -LiteralPath "C:\Windows\System32\vcruntime140.dll")) {
+            $vcDll = "C:\Windows\System32\vcruntime140.dll"
+          }
           if (-not $vcDll) { throw "No se encontro vcruntime140.dll para empaquetar junto a los ejecutables." }
-          Copy-Item $vcDll.FullName dist\vcruntime140.dll
+          Copy-Item -LiteralPath $vcDll -Destination dist\vcruntime140.dll -Force
           pwsh -NoProfile -File scripts\audit-imports.ps1 -Path dist -AllowAppLocalVcruntime
           Copy-Item scripts\instalar.ps1 dist\
           Copy-Item scripts\instalar.cmd dist\
